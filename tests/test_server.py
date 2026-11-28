@@ -192,6 +192,39 @@ def test_validate_moves_replays_a_line_through_the_server(primer: Path, tmp_path
     assert result.structured_content["final_fen"] == RUY
 
 
+def test_validate_moves_and_build_pgn_take_notation_and_read_descriptive_moves(
+    primer: Path, tmp_path: Path
+) -> None:
+    tools = _tools(primer, tmp_path)
+    for name in ("validate_moves", "build_pgn"):
+        schema = tools[name].input_schema["properties"]["notation"]
+        assert {"const": "descriptive", "type": "string"} in schema["anyOf"]
+        said = " ".join((tools[name].description or "").split())
+        assert 'notation, optional: "descriptive" for a book' in said
+    moves = ["P - K 4", "P - K 4", "Kt - K B 3", "Kt - Q B 3", "B - Kt 5"]
+    checked = _call(
+        primer,
+        tmp_path,
+        "validate_moves",
+        {"start": "start", "moves": moves, "notation": "descriptive"},
+    )
+    assert not checked.is_error
+    assert checked.structured_content["final_fen"] == RUY
+    built = _call(
+        primer,
+        tmp_path,
+        "build_pgn",
+        {"spec": {"moves": [{"san": move} for move in moves]}, "notation": "descriptive"},
+    )
+    assert not built.is_error, built.content
+    assert "1. e4 e5 2. Nf3 Nc6 3. Bb5" in built.structured_content["pgn"]
+    refused = _call(
+        primer, tmp_path, "validate_moves", {"start": "start", "moves": moves, "notation": "x"}
+    )
+    assert refused.is_error
+    assert "Input should be 'descriptive'" in str(refused.content)
+
+
 def test_doc_info_needs_no_book_name_when_there_is_one_book(primer: Path, tmp_path: Path) -> None:
     result = _call(primer, tmp_path, "doc_info", {})
     assert result.structured_content["page_count"] == PRIMER_PAGES
@@ -304,6 +337,7 @@ def test_the_log_keeps_the_pieces_build_pgn_was_given(primer: Path, tmp_path: Pa
         "after": None,
         "spec": {"start_fen": None, "moves": 0},
         "pieces": pieces,
+        "notation": None,
     }
 
 

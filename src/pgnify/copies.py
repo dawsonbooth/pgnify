@@ -173,12 +173,15 @@ def build_pgn(
     book: str | None = None,
     pieces: Mapping[str, str | None] | None = None,
     after: str | None = None,
+    notation: str | None = None,
 ) -> dict[str, Any]:
     """build_pgn, copying the passages the spec's comments name from the book at the path book,
     and reading the figurines as PIECES says. With after, the spec is a part of the game saved as
     name, merged into it and built whole, its pieces added to those the game's builds gave and
-    its pictures read as the saved game read them. ValueError for pieces that are not as PIECES
-    says, and for a part that cannot be added."""
+    its pictures read as the saved game read them. With notation, the spec's moves are read as
+    chess_tools.build_pgn reads them, a part's before it is merged. ValueError for pieces that
+    are not as PIECES says, and for a part that cannot be added."""
+    chess_tools.check_notation(notation)
     these, characters, withdrawn = split_pieces(pieces)
     recorded = chess_tools.saved_figurines(figurines)
     chess_tools.check_given(recorded, these, besides=name, withdrawn=withdrawn)
@@ -211,7 +214,12 @@ def build_pgn(
         for picture, piece in chess_tools.given_pieces(recorded, withdrawn).items()
         if picture not in pictures
     }
-    if after is not None:
+    if after is None:
+        notated = chess_tools.read_notation(whole, notation)
+    else:
+        notated = chess_tools.read_notation(
+            whole, notation, chess_tools.SavedPart(record, after, known)
+        )
         whole, replaced = chess_tools.merge_part(record, whole, after, known)
     with _Pages(book, known) as pages:
         copier = _Copier(pages, characters, checks, part_comments)
@@ -221,11 +229,10 @@ def build_pgn(
         listed = chess_tools.replaced_comments(replaced, _Copier(pages, characters).text, known)
     readers = chess_tools.game_readings(recorded, besides=name)
     errors = [_with_pieces(error, pictures, kept, readers) for error in built["errors"]]
-    built = {
-        **built,
-        "ok": built["ok"] and not copier.errors,
-        "errors": copier.errors + errors,
-    }
+    built = chess_tools.with_read_errors(
+        {**built, "ok": built["ok"] and not copier.errors, "errors": copier.errors + errors},
+        notated.errors,
+    )
     if name is None:
         result = built
     else:
@@ -243,6 +250,8 @@ def build_pgn(
     for key in ("copied", "fixed", "repeated", "figurines_left"):
         if found := getattr(copier, key):
             result[key] = found
+    if notated.readings:
+        result["readings"] = notated.readings
     if built["ok"] and figurines:
         used = (
             set(cast(dict[str, str], result.get("pictures", {}))) | copier.pictures | pages.lettered

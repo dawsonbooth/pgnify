@@ -77,6 +77,14 @@ def test_the_instructions_offer_building_a_game_a_part_at_a_time() -> None:
     )
 
 
+def test_the_instructions_give_descriptive_moves_to_the_tools_as_printed() -> None:
+    assert (
+        "Where the book prints its moves in descriptive notation, give them to validate_moves and "
+        'build_pgn as it prints them, with notation "descriptive": pgnify reads each one as the '
+        "legal move it means." in instructions.text()
+    )
+
+
 def test_the_instructions_write_figurines_in_comments_as_letters() -> None:
     assert (
         "with each figurine written as its piece's letter: K, Q, R, B or N" in instructions.text()

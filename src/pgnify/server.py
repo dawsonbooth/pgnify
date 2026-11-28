@@ -23,7 +23,7 @@ import time
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 import pymupdf
 from mcp.server.elicitation import AcceptedElicitation
@@ -263,13 +263,18 @@ def build_server(books: Path | None, out: Path | None, state: Path | None = None
         return calls.run("read_diagram", arguments, None, read, needs_book=False)
 
     def validate_moves(
-        start: str, moves: list[str] | str, book: book_type = None, *, readable: read_type
+        start: str,
+        moves: list[str] | str,
+        book: book_type = None,
+        notation: Literal["descriptive"] | None = None,
+        *,
+        readable: read_type,
     ) -> dict[str, Any]:
         return calls.run(
             "validate_moves",
-            {"start": start, "moves": moves},
+            {"start": start, "moves": moves, "notation": notation},
             book,
-            lambda b: chess_tools.validate_moves(start, moves, calls.figurines(b)),
+            lambda b: chess_tools.validate_moves(start, moves, calls.figurines(b), notation),
             needs_book=False,
             readable=readable,
         )
@@ -290,6 +295,7 @@ def build_server(books: Path | None, out: Path | None, state: Path | None = None
         after: str | None = None,
         book: book_type = None,
         pieces: dict[str, str | None] | None = None,
+        notation: Literal["descriptive"] | None = None,
         *,
         readable: read_type,
     ) -> dict[str, Any]:
@@ -302,7 +308,14 @@ def build_server(books: Path | None, out: Path | None, state: Path | None = None
             figurines = calls.figurines(b)
             path = str(b.path) if b else None
             return copies.build_pgn(
-                spec, name, store, figurines, book=path, pieces=pieces, after=after
+                spec,
+                name,
+                store,
+                figurines,
+                book=path,
+                pieces=pieces,
+                after=after,
+                notation=notation,
             )
 
         arguments = {
@@ -310,6 +323,7 @@ def build_server(books: Path | None, out: Path | None, state: Path | None = None
             "after": after,
             "spec": _spec_summary(spec),
             "pieces": pieces,
+            "notation": notation,
         }
         return calls.run("build_pgn", arguments, book, build, needs_book=False, readable=readable)
 
