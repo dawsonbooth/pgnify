@@ -18,7 +18,7 @@ import chess.pgn
 import chess.svg
 import pymupdf
 
-from pgnify.outputs import locked, replace_json
+from pgnify.outputs import locked, replace_json, replace_text
 
 _MOVE_NUMBER = re.compile(r"^\d+(\.*)$")
 _GLUED_MOVE_NUMBER = re.compile(r"^\d+(\.+)(\S+)$")
@@ -521,19 +521,27 @@ def build_pgn(
     variations. For example, to give 12...Nf6 as an alternative to the saved 12...Nc6, the part
     after "12w" is {"moves": [{"san": "Nc6", "variations": [[{"san": "Nf6"}]]}]}. On a move both
     have, the comment and the nags the part gives replace the game's, even when empty, and what the
-    part leaves out stays, so a passage that runs onto the next page can be given again whole. The
-    part's variations on such a move merge with the game's: a line whose first move is the same
-    move as a variation's first move goes into the first such variation that no earlier line of the
-    part went into, and any other line is added after the variations already there. The part's
-    comment replaces the comment on the move after names, or, with "start", the game's comment. A
-    part's result replaces the game's result. headers and start_fen belong to the game's first part,
-    and a later part that gives either is refused. The game is saved only if the whole merged game
-    builds without errors, which name paths as the whole game numbers them; otherwise the game saved
-    before stays as it was. The result is that of a named build of the whole game. The same part
-    given twice gives the game it gave once. A part adds moves and lines but takes none away: to
-    correct a move, build the game again without after. To give a first part again, give it with
-    after "start" and without its headers and start_fen, since a build without after replaces the
-    whole game.
+    part leaves out stays. A comment replaces the one there whole: to finish a note that runs onto
+    the next page, give the whole note again, not only its rest. The part's variations on such a
+    move merge with the game's: a line whose first move is the same move as a variation's first
+    move goes into the first such variation that no earlier line of the part went into, and any
+    other line is added after the variations already there. The part's comment replaces the
+    comment on the move after names, or, with "start", the game's comment. If the game is saved,
+    the result's replaced_comments lists each comment the part replaced that was not empty, with
+    its path and first five words, so that a replacement not intended can be seen. A comment given
+    again in the same form is not listed. A copy in a replaced comment is listed by the book's
+    words, copied again from book; without book, only the comment's own text is listed. A part's
+    result replaces the game's result. headers and start_fen belong to the game's first part, and
+    a later part that gives either is refused. A game saved from a placement alone, with a move in
+    its main line, keeps the side to move it was saved with: a part's move that is illegal for that
+    side is an error at that move. The merged game reads each picture as the saved game read it,
+    even where another game has since read it differently, so a part changes no saved move. The
+    game is saved only if the whole merged game builds without errors, which name paths as the
+    whole game numbers them; otherwise the game saved before stays as it was. The result is that
+    of a named build of the merged game. The same part given twice gives the game it gave once. A
+    part adds moves and lines but takes none away: to correct a move or change the side to move,
+    build the game again without after. To give a first part again, give it with after "start" and
+    without its headers and start_fen, since a build without after replaces the whole game.
 
     Returns ok; pgn, the game as built, up to any illegal move; errors, each with the path of the
     move that is not legal, or whose comment gives a picture no move reads ("comment" for the
@@ -545,18 +553,30 @@ def build_pgn(
     with White to move, the first move is "30w". With a name, instead of pgn: saved, the name, or
     null if the game was not saved; replaced, whether it replaced a game saved before; outline,
     the game's moves with each comment cut to its first five words, to check where each comment
-    sits; and plies, variations and comments, as check_pgn counts them.
+    sits; plies, variations and comments, as check_pgn counts them; and, when a part replaced
+    comments, replaced_comments, each as {path, comment}.
     """
     whole = read_spec(spec)
     known = read_figurines(figurines, besides=name)
+    replaced: list[tuple[str, Any]] = []
+    saved: dict[str, str] = {}
     if after is not None:
         record = saved_game(name, store)
-        whole = merge_part(record, whole, after, known | record["pictures"])
-    built = build_game(whole, known)
+        saved = record["pictures"]
+        known = known | saved
+        whole, replaced = merge_part(record, whole, after, known)
+    built = with_saved_pictures(build_game(whole, known), saved)
     if name is None:
         return built
     assert store is not None, "a game saved by name needs a store"
-    return save_built(built, name, store, figurines, {"spec": whole, "pieces": {}})
+    return save_built(
+        built,
+        name,
+        store,
+        figurines,
+        {"spec": whole, "pieces": {}},
+        replaced_comments(replaced, _typed, known),
+    )
 
 
 def save_built(
@@ -565,24 +585,43 @@ def save_built(
     store: str,
     figurines: str | None,
     built_from: dict[str, Any],
+    listed: list[dict[str, str]] | None = None,
 ) -> dict[str, Any]:
     """Save a built game under name in the folder store, for write_pgn to write, and say what
     was saved. built_from, the game's spec with its parts merged and its copies unresolved, and
     the pieces its builds were given, is recorded beside its PGN in <name>.spec.json, with the
     pictures it read and a hash of its PGN, for a later part of the game. The pieces its pictures
-    were read as are recorded in the file figurines, for calls for other games."""
+    were read as are recorded in the file figurines, for calls for other games. The three files
+    are written one after another. If one cannot be written, the game's PGN and record are put
+    back as they were, and the error's notes name any that could not be. listed, the comments a
+    part replaced, is in the result as replaced_comments if the game is saved."""
     _check_name(name)
     file = Path(store) / f"{name}.pgn"
     replaced = built["ok"] and file.exists()
     if built["ok"]:
         file.parent.mkdir(parents=True, exist_ok=True)
         text = built["pgn"].strip("\n") + "\n"
-        file.write_text(text, encoding="utf-8")
         record = {**built_from, "pictures": built.get("pictures", {}), "pgn": _hash(text)}
-        # Unsorted: a later build writes the headers in the order the record keeps them.
-        replace_json(_record_file(store, name), record, sort_keys=False)
-        if figurines:
-            _record_figurines(figurines, name, built.get("pictures", {}))
+        record_file = _record_file(store, name)
+        before = {
+            path: path.read_text(encoding="utf-8") if path.exists() else None
+            for path in (file, record_file)
+        }
+        try:
+            replace_text(file, text)
+            # Unsorted: a later build writes the headers in the order the record keeps them.
+            replace_json(record_file, record, sort_keys=False)
+            if figurines:
+                _record_figurines(figurines, name, built.get("pictures", {}))
+        except BaseException as error:
+            # Each file is written whole or not at all, so the figurines' record, written last,
+            # is as it was if it fails; the other two are put back, as far as they can be.
+            for path, saved in before.items():
+                try:
+                    _put_back(path, saved)
+                except OSError as failure:
+                    error.add_note(f"{path.name} could not be put back as it was: {failure}")
+            raise
     counts = check_pgn(built["pgn"])["games"]
     return {
         "ok": built["ok"],
@@ -592,7 +631,16 @@ def save_built(
         **({key: counts[0][key] for key in ("plies", "variations", "comments")} if counts else {}),
         **({"pictures": built["pictures"]} if "pictures" in built else {}),
         "errors": built["errors"],
+        **({"replaced_comments": listed} if built["ok"] and listed else {}),
     }
+
+
+def _put_back(path: Path, saved: str | None) -> None:
+    """Put a file back as it was, whole: saved is its text, or None if it was not there."""
+    if saved is None:
+        path.unlink(missing_ok=True)
+    elif path.read_text(encoding="utf-8") != saved:
+        replace_text(path, saved)
 
 
 def _check_name(name: str) -> None:
@@ -655,10 +703,11 @@ def saved_game(name: str | None, store: str | None) -> dict[str, Any]:
 
 def merge_part(
     record: dict[str, Any], part: Any, after: str, known: dict[str, str]
-) -> dict[str, Any]:
+) -> tuple[dict[str, Any], list[tuple[str, Any]]]:
     """The record's spec with the part merged into it after the move at after, as build_pgn
-    describes, or ValueError saying why the part cannot be merged. Pictures are compared as known
-    reads them."""
+    describes, and the comments the part replaced, each as its path and the comment as the spec
+    gave it. ValueError says why a part cannot be merged. Pictures are compared as known reads
+    them."""
     for field in ("headers", "start_fen"):
         if part.get(field):
             raise ValueError(
@@ -667,27 +716,69 @@ def merge_part(
             )
     spec = record["spec"]
     placement = spec.get("start_fen", "")
-    if placement and len(placement.split()) == 1:
-        main = [_split_suffix(move["san"])[0] for move in spec.get("moves", [])]
-        if _start(placement, main, None, known)[1] == "deduced":
-            # Where one side alone could play the saved line, the merged game keeps that side, so
-            # that a part's illegal move is found at its own place; any other placement is left
-            # for the merged line to decide, as a whole build would.
-            spec["start_fen"] = record["start"].fen()
+    if placement and len(placement.split()) == 1 and spec.get("moves"):
+        # The merged game keeps the side to move the saved game shows, so that a part's move that
+        # is not legal for it is found at its own place, and no saved move changes with the part;
+        # a game with no move yet is left for the merged line to decide, as a whole build would.
+        spec["start_fen"] = record["start"].fen()
+    replaced: list[tuple[str, Any]] = []
     if after == "start":
         line, offset, board = spec.setdefault("moves", []), 0, record["start"].copy()
         prefix = ""
         if "comment" in part:
-            spec["comment"] = part["comment"]
+            _replace_comment(spec, part["comment"], "comment", replaced)
     else:
         node, line, index, board, prefix = _locate(spec, after, record["start"], known)
         offset = index + 1
         if "comment" in part:
-            node["comment"] = part["comment"]
-    _merge_line(line, offset, part.get("moves", []), board, prefix, known)
+            _replace_comment(node, part["comment"], after, replaced)
+    _merge_line(line, offset, part.get("moves", []), board, prefix, known, replaced)
     if "result" in part:
         spec["result"] = part["result"]
-    return spec
+    return spec, replaced
+
+
+def _replace_comment(
+    holder: dict[str, Any], comment: Any, path: str, replaced: list[tuple[str, Any]]
+) -> None:
+    """Set holder's comment. If the comment it held said anything and differs from the new one,
+    add its path and that comment to replaced."""
+    before = holder.get("comment", "")
+    if before != comment and _says_anything(before):
+        replaced.append((path, before))
+    holder["comment"] = comment
+
+
+def _says_anything(comment: Any) -> bool:
+    """Whether a comment as a spec gives it says anything: text, or a list of parts one of which
+    is a copy or text."""
+    if isinstance(comment, str):
+        return bool(comment.strip())
+    return isinstance(comment, list) and any(
+        isinstance(part, dict) or _says_anything(part) for part in comment
+    )
+
+
+def replaced_comments(
+    replaced: list[tuple[str, Any]], comments: Callable[[Any, str], str], known: dict[str, str]
+) -> list[dict[str, str]]:
+    """The comments a part replaced, each as its path and its first five words. comments turns a
+    spec's comment into text, and its pictures are read as known reads them."""
+    return [
+        {
+            "path": path,
+            "comment": _first_words(_pictured(_given_pictures(comments(before, path)), known)),
+        }
+        for path, before in replaced
+    ]
+
+
+def with_saved_pictures(built: dict[str, Any], saved: dict[str, str]) -> dict[str, Any]:
+    """The build, its pictures those the saved game read updated with those the build read, so
+    that a picture only a comment uses stays recorded."""
+    if saved:
+        built["pictures"] = {**saved, **built.get("pictures", {})}
+    return built
 
 
 def _possible_moves(board: chess.Board, san: str, known: dict[str, str]) -> list[chess.Move]:
@@ -759,9 +850,11 @@ def _merge_line(
     board: chess.Board,
     prefix: str,
     known: dict[str, str],
+    replaced: list[tuple[str, Any]],
 ) -> None:
     """Merge the moves of part into line from line's move at index offset: board is the position
-    before that move, and prefix begins the paths of line's moves."""
+    before that move, and prefix begins the paths of line's moves. replaced lists the comments the
+    merge replaces."""
     for index, move in enumerate(part):
         if offset + index >= len(line):
             line.extend(part[index:])
@@ -771,18 +864,23 @@ def _merge_line(
         matches = _possible_moves(board, move["san"], known)
         if matches != [saved_move]:
             raise ValueError(_not_continued(board, path, saved_move, move["san"], matches))
-        _merge_move(node, move, board, path, known)
+        _merge_move(node, move, board, path, known, replaced)
         board.push(saved_move)
 
 
 def _merge_move(
-    node: dict[str, Any], part: dict[str, Any], board: chess.Board, path: str, known: dict[str, str]
+    node: dict[str, Any],
+    part: dict[str, Any],
+    board: chess.Board,
+    path: str,
+    known: dict[str, str],
+    replaced: list[tuple[str, Any]],
 ) -> None:
     """Merge the part's move into the saved game's node, the same move, at path: board is the
     position before it. What the part gives replaces the node's; the node's variations are merged
     with the part's."""
     if "comment" in part:
-        node["comment"] = part["comment"]
+        _replace_comment(node, part["comment"], path, replaced)
     given = "nags" in part or _split_suffix(part["san"])[1] is not None
     nags = _nags(part if given else node)
     if nags or "nags" in node or "nags" in part:
@@ -804,7 +902,7 @@ def _merge_move(
                 and matches == [_saved_move(board, variation[0]["san"], known)]
             ):
                 used.add(number)
-                _merge_line(variation, 0, line, board.copy(), f"{path}/v{number}/", known)
+                _merge_line(variation, 0, line, board.copy(), f"{path}/v{number}/", known, replaced)
                 break
         else:
             variations.append(line)
@@ -862,6 +960,14 @@ def read_spec(spec: Any) -> Any:
 
 def _as_given(comment: Any, path: str) -> str:
     return comment
+
+
+def _typed(comment: Any, path: str) -> str:
+    """The comment's text, leaving out any part of a list that is not text, such as a copy of a
+    book this call has not opened."""
+    if isinstance(comment, str):
+        return comment
+    return " ".join(part for part in comment if isinstance(part, str))
 
 
 def build_game(

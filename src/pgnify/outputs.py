@@ -458,22 +458,32 @@ def _records(file: Path) -> dict[str, Any]:
 
 
 def replace_json(path: Path, value: Any, sort_keys: bool = True) -> None:
-    """Write a JSON file whole, through a temporary file, so that it is never found half
-    written, its keys sorted unless sort_keys is false. Where another process has the file open,
-    as on Windows, it tries a few times."""
+    """Write a JSON file whole, as replace_text writes a text file, its keys sorted unless
+    sort_keys is false."""
+    text = json.dumps(value, indent=1, sort_keys=sort_keys, ensure_ascii=False) + "\n"
+    replace_text(path, text)
+
+
+def replace_text(path: Path, text: str) -> None:
+    """Write a text file whole, through a temporary file, so that it is never found half written.
+    If the write fails, the file is as it was and the temporary file is removed. Where another
+    process has the file open, as on Windows, it tries a few times."""
     written = path.with_name(f"{path.name}.{os.getpid()}.new")
     # write_text would follow a link planted at the temporary name.
     written.unlink(missing_ok=True)
-    text = json.dumps(value, indent=1, sort_keys=sort_keys, ensure_ascii=False) + "\n"
-    written.write_text(text, encoding="utf-8")
-    for attempt in range(_REPLACES):
-        try:
-            os.replace(written, path)
-            return
-        except PermissionError:
-            if attempt == _REPLACES - 1:
-                raise
-            time.sleep(0.05)
+    try:
+        written.write_text(text, encoding="utf-8")
+        for attempt in range(_REPLACES):
+            try:
+                os.replace(written, path)
+                return
+            except PermissionError:
+                if attempt == _REPLACES - 1:
+                    raise
+                time.sleep(0.05)
+    except BaseException:
+        written.unlink(missing_ok=True)
+        raise
 
 
 @contextmanager

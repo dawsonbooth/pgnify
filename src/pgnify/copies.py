@@ -135,10 +135,13 @@ def build_pgn(
 ) -> dict[str, Any]:
     """build_pgn, copying the passages the spec's comments name from the book at the path book,
     and reading the figurines as PIECES says. With after, the spec is a part of the game saved as
-    name, merged into it and built whole, its pieces added to those the game's builds gave.
-    ValueError for pieces that are not as PIECES says, and for a part that cannot be added."""
+    name, merged into it and built whole, its pieces added to those the game's builds gave and
+    its pictures read as the saved game read them. ValueError for pieces that are not as PIECES
+    says, and for a part that cannot be added."""
     others = chess_tools.read_figurines(figurines, besides=name)
     whole = chess_tools.read_spec(spec)
+    replaced: list[tuple[str, Any]] = []
+    saved: dict[str, str] = {}
     if after is None:
         game_pieces = pieces
         pictures, characters = _lettered(game_pieces)
@@ -147,12 +150,19 @@ def build_pgn(
         game_pieces = {**record["pieces"], **(pieces or {})}
         pictures, characters = _lettered(game_pieces)
         _keep_saved_moves(pictures, record["pictures"])
-        known = others | record["pictures"] | pictures
-        whole = chess_tools.merge_part(record, whole, after, known)
+        saved = record["pictures"]
+    # What the model gives overrides what an earlier game read; what the saved game read holds, so
+    # that a part changes no saved move.
+    known = others | saved | pictures
+    if after is not None:
+        whole, replaced = chess_tools.merge_part(record, whole, after, known)
     with _Pages(book) as pages:
         copier = _Copier(pages, characters)
-        # What the model gives overrides what an earlier game read.
-        built = chess_tools.build_game(whole, others | pictures, copier.text)
+        built = chess_tools.with_saved_pictures(
+            chess_tools.build_game(whole, known, copier.text), saved
+        )
+        # The comments the part replaced, copied again without the copier's record of them.
+        listed = chess_tools.replaced_comments(replaced, _Copier(pages, characters).text, known)
     errors = [_with_pieces(error, pictures) for error in built["errors"]]
     built = {
         **built,
@@ -164,7 +174,12 @@ def build_pgn(
     else:
         assert store is not None, "a game saved by name needs a store"
         result = chess_tools.save_built(
-            built, name, store, figurines, {"spec": whole, "pieces": game_pieces or {}}
+            built,
+            name,
+            store,
+            figurines,
+            {"spec": whole, "pieces": game_pieces or {}},
+            listed,
         )
     for key in ("copied", "fixed", "repeated", "figurines_left"):
         if found := getattr(copier, key):

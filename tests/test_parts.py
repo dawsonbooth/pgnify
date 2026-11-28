@@ -1,14 +1,15 @@
 """Tests of building a game in parts: build_pgn's after."""
 
+import json
 import re
 from pathlib import Path
 from typing import Any
 
 import pymupdf
 import pytest
-from support import BLACK_FORK, write_text_epub
+from support import BLACK_FORK, move_specs, write_text_epub
 
-from pgnify import copies
+from pgnify import chess_tools, copies
 from pgnify.chess_tools import build_pgn, read_games, write_pgn
 from pgnify.doc_tools import lines_of
 
@@ -154,7 +155,11 @@ def test_a_game_built_in_parts_is_the_game_built_whole(book: Path, tmp_path: Pat
     built, result, in_parts, last = _whole_and_parts(tmp_path, book, whole, parts)
     assert result["ok"] is True, result["errors"]
     assert in_parts.pgn() == built.pgn()
-    assert _without(last, "replaced") == _without(result, "replaced")
+    assert _without(last, "replaced", "replaced_comments") == _without(result, "replaced")
+    # The last part replaced the game's comment, a copy, and the result names it from its words.
+    assert last["replaced_comments"] == [
+        {"path": "comment", "comment": "White opens with the king…"}
+    ]
     assert result["variations"] == 1 and result["comments"] == 5 and result["plies"] == 6
     assert last["replaced"] is True and result["replaced"] is False
     assert last["copied"] == result["copied"] and len(result["copied"]) == 3
@@ -212,21 +217,27 @@ def test_a_placement_alone_with_no_moves_leaves_the_side_to_move_to_the_merged_l
     assert _without(last, "replaced") == _without(result, "replaced")
 
 
-def test_a_placement_alone_whose_saved_line_both_sides_can_play_is_left_to_the_merged_line(
+def test_a_placement_alone_whose_saved_line_both_sides_can_play_keeps_the_side_it_shows(
     tmp_path: Path,
 ) -> None:
-    # Either side can play Ra4 alone, so the first part's game has White to move; only Black can
-    # play Ra4 Ra3, so a whole build deduces Black to move.
+    # Either side can play Ra4 alone, so the first part's game has White to move. Only Black could
+    # play Ra4 Ra3, but a part is played on the side the game shows: it is refused at its own
+    # move, and no saved move changes.
     placement = "r3k3/8/8/8/8/8/8/R3K3"
-    whole = {"start_fen": placement, "moves": [{"san": "Ra4"}, {"san": "Ra3"}]}
-    parts: list[tuple[Any, dict[str, Any]]] = [
-        ({"start_fen": placement, "moves": [{"san": "Ra4"}]}, {}),
-        ({"moves": [{"san": "Ra3"}]}, {"after": "1w"}),
-    ]
-    built, result, in_parts, last = _whole_and_parts(tmp_path, None, (whole, {}), parts)
-    assert f'FEN "{placement} b - - 0 1"' in built.pgn()
-    assert in_parts.pgn() == built.pgn()
-    assert _without(last, "replaced") == _without(result, "replaced")
+    games = Games(tmp_path)
+    games.build({"start_fen": placement, "moves": [{"san": "Ra4", "comment": "White's rook."}]})
+    before = games.files()
+    for _ in range(2):
+        result = games.build({"moves": [{"san": "Ra3"}]}, after="1w")
+        assert result["ok"] is False and result["saved"] is None
+        (error,) = result["errors"]
+        assert error["path"] == "1b" and error["move"] == "Ra3"
+        assert games.files() == before
+    assert f'FEN "{placement} w - - 0 1"' in games.pgn()
+    # A part legal for that side is added, and the saved move stays White's.
+    result = games.build({"moves": [{"san": "Kd8"}]}, after="1w")
+    assert result["ok"] is True, result["errors"]
+    assert "1. Ra4 { White's rook. } 1... Kd8" in " ".join(games.pgn().split())
 
 
 def test_a_placement_alone_whose_line_one_side_alone_could_play_keeps_that_side(
@@ -736,3 +747,270 @@ def test_a_part_keeps_to_the_game_named(tmp_path: Path) -> None:
     games.build({"moves": [{"san": "d4"}]}, name="b")
     games.build({"moves": [{"san": "e5"}]}, name="a", after="1w")
     assert "1. e4 e5" in " ".join(games.pgn("a").split()) and "1. d4" in games.pgn("b")
+
+
+def test_a_part_keeps_a_saved_move_when_another_game_has_since_read_its_picture_otherwise(
+    tmp_path: Path,
+) -> None:
+    games = Games(tmp_path)
+    picture = "[aaaaaa]f3"
+    # Game h reads aaaaaa as a knight, and game g, whose move could be the knight or the queen,
+    # takes that reading.
+    games.build(
+        {"moves": [{"san": "d4"}, {"san": "d5"}, {"san": picture}]}, "h", pieces={"aaaaaa": "N"}
+    )
+    games.build({"moves": [{"san": "e4"}, {"san": "e5"}, {"san": picture}]})
+    assert "2. Nf3" in games.pgn()
+    # Game h is built again, reading aaaaaa as the queen.
+    games.build(
+        {"moves": [{"san": "e4"}, {"san": "e5"}, {"san": picture}]}, "h", pieces={"aaaaaa": "Q"}
+    )
+    assert "2. Qf3" in games.pgn("h")
+    # A part of g that adds only Black's reply leaves the saved Nf3 as it was.
+    result = games.build({"moves": [{"san": "Nc6"}]}, after="2w")
+    assert result["ok"] is True, result["errors"]
+    assert "1. e4 e5 2. Nf3 Nc6" in " ".join(games.pgn().split())
+    assert result["pictures"] == {"aaaaaa": "N"}
+
+
+def test_a_part_keeps_a_saved_move_when_chess_tools_reads_another_games_picture_otherwise(
+    tmp_path: Path,
+) -> None:
+    store, figurines = str(tmp_path / "games"), str(tmp_path / "pictures.json")
+
+    def build(moves: list[str], name: str, **arguments: Any) -> dict[str, Any]:
+        return build_pgn(
+            {"moves": move_specs(*moves)}, name=name, store=store, figurines=figurines, **arguments
+        )
+
+    # Game h read aaaaaa as a knight, and game g, whose move could be the knight or the queen,
+    # took that reading.
+    Path(figurines).parent.mkdir(parents=True, exist_ok=True)
+    Path(figurines).write_text(json.dumps({"h": {"aaaaaa": "N"}}), encoding="utf-8")
+    assert build(["e4", "e5", "[aaaaaa]f3"], "g")["pictures"] == {"aaaaaa": "N"}
+    # The record as game h would leave it, built again with pieces reading aaaaaa as the queen.
+    record = json.loads(Path(figurines).read_text(encoding="utf-8"))
+    Path(figurines).write_text(json.dumps({**record, "h": {"aaaaaa": "Q"}}), encoding="utf-8")
+    assert chess_tools.read_figurines(figurines, besides="g") == {"aaaaaa": "Q"}
+    result = build(["Nc6"], "g", after="2w")
+    assert result["ok"] is True, result["errors"]
+    saved = " ".join((tmp_path / "games" / "g.pgn").read_text(encoding="utf-8").split())
+    assert "1. e4 e5 2. Nf3 Nc6" in saved
+    assert result["pictures"] == {"aaaaaa": "N"}
+
+
+def test_a_part_may_give_a_saved_pictures_move_as_a_letter_while_a_comment_still_gives_the_picture(
+    tmp_path: Path,
+) -> None:
+    games = Games(tmp_path)
+    comment = "The [aaaaaa] comes out."
+    first = games.build(
+        {"moves": [{"san": "e4"}, {"san": "e5"}, {"san": "[aaaaaa]c3", "comment": comment}]}
+    )
+    assert first["ok"] is True and first["pictures"] == {"aaaaaa": "N"}
+    result = games.build({"moves": [{"san": "e5"}, {"san": "Nc3"}, {"san": "Nc6"}]}, after="1w")
+    assert result["ok"] is True, result["errors"]
+    assert "2. Nc3 { The N comes out. } 2... Nc6" in " ".join(games.pgn().split())
+    # The game still reads the picture, as its record and the next part show.
+    assert result["pictures"] == {"aaaaaa": "N"}
+    assert chess_tools.read_figurines(str(games.figurines)) == {"aaaaaa": "N"}
+    result = games.build({"moves": [{"san": "Bc4"}]}, after="2b")
+    assert result["ok"] is True, result["errors"]
+    assert "2... Nc6 3. Bc4" in " ".join(games.pgn().split())
+
+
+def test_a_part_that_replaces_a_comment_says_which_and_what_it_began_with(
+    tmp_path: Path,
+) -> None:
+    games = Games(tmp_path)
+    games.build(
+        {
+            "comment": "An introduction of more than five words here.",
+            "moves": [
+                {"san": "e4", "comment": "The king pawn opens the game."},
+                {"san": "e5", "comment": ""},
+                {"san": "Nf3", "comment": "Develops.", "variations": [[{"san": "f4"}]]},
+            ],
+        }
+    )
+    result = games.build(
+        {
+            "comment": "A new introduction.",
+            "moves": [
+                {"san": "e4", "comment": "The king pawn."},
+                {"san": "e5", "comment": "Copies it."},
+                {
+                    "san": "Nf3",
+                    "comment": "Develops.",
+                    "variations": [[{"san": "f4", "comment": "A gambit."}]],
+                },
+            ],
+        },
+        after="start",
+    )
+    # An empty comment replaced, and a comment given again as it was, are not named.
+    assert result["replaced_comments"] == [
+        {"path": "comment", "comment": "An introduction of more than…"},
+        {"path": "1w", "comment": "The king pawn opens the…"},
+    ]
+    # The part's comment on the move after names, and a comment on a move of a variation.
+    result = games.build({"comment": "", "moves": [{"san": "e5"}]}, after="1w")
+    assert result["replaced_comments"] == [{"path": "1w", "comment": "The king pawn."}]
+    result = games.build(
+        {
+            "moves": [
+                {"san": "e5"},
+                {"san": "Nf3", "variations": [[{"san": "f4", "comment": "Sound."}]]},
+            ]
+        },
+        after="1w",
+    )
+    assert result["replaced_comments"] == [{"path": "2w/v1/2w", "comment": "A gambit."}]
+    # A part that replaces none, or a game built whole, names none.
+    assert "replaced_comments" not in games.build({"moves": [{"san": "e5"}]}, after="1w")
+    assert "replaced_comments" not in games.build({"comment": "Whole."})
+
+
+def test_a_part_names_a_comment_it_replaced_that_was_copied_from_the_book(
+    book: Path, tmp_path: Path
+) -> None:
+    games = Games(tmp_path, book)
+    games.build({"moves": [{"san": "e4", "comment": [OPENS]}, {"san": "e5"}]})
+    # A note given again whole, as the part's comment on the move after names.
+    result = games.build({"comment": [QUIET]}, after="1w")
+    assert result["replaced_comments"] == [{"path": "1w", "comment": "White opens with the king…"}]
+    assert result["copied"] == [
+        {"path": "1w", "text": "The quiet 2.Nf3 is the main alternative.", "words": 7}
+    ]
+    # A comment with a copy in it is named though the part gives no book to read it from: what is
+    # typed in it is its words.
+    games.build({"comment": ["Note:", QUIET]}, after="1w")
+    games.book = None
+    result = games.build({"moves": [{"san": "e4", "comment": "Typed."}]}, after="start")
+    assert result["ok"] is True, result["errors"]
+    assert result["replaced_comments"] == [{"path": "1w", "comment": "Note:"}]
+
+
+def test_chess_tools_names_a_comment_a_part_replaced(tmp_path: Path) -> None:
+    store = str(tmp_path / "games")
+    build_pgn(
+        {"moves": [{"san": "e4", "comment": "A long comment on the first move."}]},
+        name="g",
+        store=store,
+    )
+    result = build_pgn(
+        {"moves": [{"san": "e4", "comment": "Short."}, {"san": "e5"}]},
+        name="g",
+        store=store,
+        after="start",
+    )
+    assert result["replaced_comments"] == [{"path": "1w", "comment": "A long comment on the…"}]
+
+
+def test_chess_tools_names_a_comment_a_part_replaced_that_was_copied_from_the_book(
+    book: Path, tmp_path: Path
+) -> None:
+    games = Games(tmp_path, book)
+    games.build({"moves": [{"san": "e4", "comment": ["Typed ", OPENS]}, {"san": "e5"}]})
+    result = build_pgn(
+        {"moves": [{"san": "e4", "comment": "New."}]},
+        name="g",
+        store=str(games.store),
+        after="start",
+    )
+    assert result["ok"] is True, result["errors"]
+    assert result["replaced_comments"] == [{"path": "1w", "comment": "Typed"}]
+    assert "1. e4 { New. }" in " ".join(games.pgn().split())
+
+
+def _half_writes(monkeypatch: pytest.MonkeyPatch, prefix: str) -> None:
+    """Make the write of each file whose name begins with prefix fail half way, as a full disk
+    does."""
+    write_text = Path.write_text
+
+    def half(self: Path, text: str, *arguments: Any, **keywords: Any) -> int:
+        if self.name.startswith(prefix):
+            write_text(self, text[: len(text) // 2], *arguments, **keywords)
+            raise OSError("disk full")
+        return write_text(self, text, *arguments, **keywords)
+
+    monkeypatch.setattr(Path, "write_text", half)
+
+
+def _with_a_picture(games: Games) -> None:
+    """Save game g with a picture it reads as a knight, so that its save writes the figurines
+    record too."""
+    first = games.build(
+        {"moves": [{"san": "e4"}, {"san": "e5"}, {"san": "[aaaaaa]c3"}]}, pieces={"aaaaaa": "N"}
+    )
+    assert first["ok"] is True, first["errors"]
+
+
+def _leftovers(folder: Path) -> list[str]:
+    return sorted(path.name for path in folder.rglob("*.new"))
+
+
+@pytest.mark.parametrize("prefix", ["g.pgn", "g.spec.json", "pictures.json"])
+def test_a_save_that_fails_leaves_the_games_pgn_record_and_figurines_as_they_were(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, prefix: str
+) -> None:
+    games = Games(tmp_path)
+    _with_a_picture(games)
+    before = games.files()
+    with monkeypatch.context() as broken:
+        _half_writes(broken, prefix)
+        # Both a part and a whole build fail, and each leaves the files as they were.
+        with pytest.raises(OSError, match="disk full"):
+            games.build({"moves": [{"san": "Nc6"}]}, after="2w")
+        with pytest.raises(OSError, match="disk full"):
+            games.build({"moves": [{"san": "d4"}]})
+    assert games.files() == before
+    assert _leftovers(tmp_path) == []
+    # The game is still one a part can be added to.
+    result = games.build({"moves": [{"san": "Nc6"}]}, after="2w")
+    assert result["ok"] is True, result["errors"]
+    assert "2. Nc3 Nc6" in " ".join(games.pgn().split())
+
+
+@pytest.mark.parametrize("prefix", ["g.pgn", "g.spec.json", "pictures.json"])
+def test_a_first_save_that_fails_leaves_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, prefix: str
+) -> None:
+    games = Games(tmp_path)
+    with monkeypatch.context() as broken:
+        _half_writes(broken, prefix)
+        with pytest.raises(OSError, match="disk full"):
+            _with_a_picture(games)
+    assert games.files() == {}
+    assert _leftovers(tmp_path) == []
+
+
+def test_a_save_whose_rollback_cannot_write_says_which_file_it_could_not_put_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    games = Games(tmp_path)
+    games.build({"moves": [{"san": "e4"}]})
+    record = (games.store / "g.spec.json").read_bytes()
+    replace_text = chess_tools.replace_text
+    calls = 0
+
+    def once(path: Path, text: str) -> None:
+        nonlocal calls
+        calls += 1
+        if calls > 1:
+            raise OSError("still full")
+        replace_text(path, text)
+
+    def fail(*arguments: Any, **keywords: Any) -> None:
+        raise OSError("disk full")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(chess_tools, "replace_json", fail)
+        broken.setattr(chess_tools, "replace_text", once)
+        with pytest.raises(OSError, match="disk full") as failure:
+            games.build({"moves": [{"san": "e5"}]}, after="1w")
+    assert any("g.pgn could not be put back" in note for note in failure.value.__notes__)
+    # The record is as it was, the PGN is not, and the game says so until it is built again.
+    assert (games.store / "g.spec.json").read_bytes() == record
+    _refused(games, {"moves": [{"san": "Nf3"}]}, "has changed since it was saved", after="1b")
+    assert games.build({"moves": [{"san": "e4"}, {"san": "e5"}]})["ok"] is True

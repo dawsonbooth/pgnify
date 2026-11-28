@@ -71,7 +71,10 @@ def test_the_instructions_read_a_born_digital_book_from_its_text_and_copy_its_wo
 
 
 def test_the_instructions_offer_building_a_game_a_part_at_a_time() -> None:
-    assert "You can build a game as you read it, a part at a time" in instructions.text()
+    assert (
+        "You can build a game as you read it, a part at a time, each part from the move where the "
+        "last one ended." in instructions.text()
+    )
 
 
 def test_the_instructions_write_figurines_in_comments_as_letters() -> None:

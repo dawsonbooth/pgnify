@@ -1,8 +1,10 @@
 """Tests of what the server may read (books.py) and write (outputs.py)."""
 
 import json
+import os
 import shutil
 from pathlib import Path
+from typing import Any
 
 import pytest
 from support import move_specs
@@ -10,7 +12,7 @@ from support import move_specs
 from pgnify.books import Book, BooksLocation
 from pgnify.chess_tools import build_pgn, read_figurines
 from pgnify.doc_tools import doc_page
-from pgnify.outputs import NOTES_HEADING, Outputs
+from pgnify.outputs import NOTES_HEADING, Outputs, replace_json, replace_text
 
 
 @pytest.fixture
@@ -506,3 +508,21 @@ def test_figurine_readings_are_not_written_through_a_link_at_their_temporary_nam
     build_pgn({"moves": moves}, name="g", store=str(kept.games), figurines=str(kept.figurines))
     assert outside.read_text() == "untouched"
     assert read_figurines(str(kept.figurines)) == {"aaaaaa": "N"}
+
+
+def test_a_file_that_cannot_be_replaced_leaves_no_temporary_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(source: Any, target: Any) -> None:
+        raise OSError("replace failed")
+
+    file = tmp_path / "g.json"
+    file.write_text("{}\n", encoding="utf-8")
+    with monkeypatch.context() as broken:
+        broken.setattr(os, "replace", refuse)
+        with pytest.raises(OSError, match="replace failed"):
+            replace_json(file, {"a": 1})
+        with pytest.raises(OSError, match="replace failed"):
+            replace_text(file, "text\n")
+    assert sorted(tmp_path.rglob("*.new")) == []
+    assert file.read_text(encoding="utf-8") == "{}\n"
