@@ -130,11 +130,17 @@ def test_doc_text_keeps_a_hyphen_that_ends_a_line_and_a_caption_as_laid_out(
     reflowed: Path,
 ) -> None:
     """The report reads these both ways when it compares comments with the book; the text the
-    model is given stays as it is, but for the empty lines before its paragraphs."""
+    model is given stays as it is, but for the numbers of its paragraphs."""
     lines = [line for line in doc_text(str(reflowed), 1)["pages"][0]["text"].splitlines() if line]
-    assert lines[:2] == ["White aims to win the e6-", "pawn by doubling rooks on the d-file."]
-    assert re.fullmatch(r"\[picture 1: [0-9a-f]{6}\]", lines[5]), lines
-    assert lines[6:8] == ["DIAGRAM 2. White to play", "trade the bishops and attack the weak pawn."]
+    assert lines[:2] == [
+        "\u00b61 White aims to win the e6-",
+        "pawn by doubling rooks on the d-file.",
+    ]
+    assert re.fullmatch(r"\u00b64 \[picture 1: [0-9a-f]{6}\]", lines[5]), lines
+    assert lines[6:8] == [
+        "\u00b65 DIAGRAM 2. White to play",
+        "\u00b66 trade the bishops and attack the weak pawn.",
+    ]
 
 
 KNIGHT = (
@@ -155,11 +161,12 @@ def epub_text(tmp_path: Path, body: str) -> list[str]:
     return [page["text"] for page in pages]
 
 
-def test_doc_text_puts_an_empty_line_before_each_paragraph_heading_and_list_item_of_an_epub(
+def test_doc_text_numbers_each_paragraph_heading_and_list_item_of_an_epub(
     tmp_path: Path,
 ) -> None:
     (text,) = epub_text(tmp_path, KNIGHT)
-    blocks = text.removeprefix("\n").removesuffix("\n").split("\n\n")
+    assert re.findall(r"^\u00b6(\d+) ", text, re.M) == ["1", "2", "3", "4", "5", "6"]
+    blocks = [block.rstrip("\n") for block in re.split(r"^\u00b6\d+ ", text, flags=re.M)[1:]]
     assert blocks[:3] == [
         "The Knight",
         "The knight is the only piece that jumps, and it moves the same way\n"
@@ -167,17 +174,20 @@ def test_doc_text_puts_an_empty_line_before_each_paragraph_heading_and_list_item
         "Amateurs distrust it because:",
     ]
     assert [block.split()[-1] for block in blocks[3:5]] == ["pieces;", "it."]
-    # A line break within a paragraph has no empty line before it.
+    # A line break within a paragraph has no number before it.
     assert blocks[5] == "DIAGRAM 1. White to play\nSmith-Jones, London 1900"
 
 
 def test_doc_text_shows_whether_an_epub_page_goes_on_with_a_paragraph(tmp_path: Path) -> None:
     sentences = " ".join(f"Sentence {number} of a long paragraph." for number in range(200))
     pages = epub_text(tmp_path, f"<p>{sentences}</p><p>A new paragraph after it.</p>")
-    assert len(pages) > 1
-    assert pages[0].startswith("\nSentence 0 ")
-    assert not any(page.startswith("\n") for page in pages[1:])
-    assert pages[-1].endswith("\n\nA new paragraph after it.\n")
+    assert len(pages) > 2
+    assert pages[0].startswith("\u00b61 Sentence 0 ")
+    # A page that begins inside a paragraph begins with its number and the page it begins on,
+    # even where that is two pages back.
+    assert all(page.startswith("(continues \u00b61 of page 1) ") for page in pages[1:])
+    # Numbers count from 1 on each page.
+    assert pages[-1].endswith("\n\u00b61 A new paragraph after it.\n")
 
 
 def test_doc_text_begins_a_paragraph_at_a_figurine_that_opens_it_not_at_one_inside_it(
@@ -187,7 +197,8 @@ def test_doc_text_begins_a_paragraph_at_a_figurine_that_opens_it_not_at_one_insi
     (text,) = epub_text(tmp_path, body)
     picture = r"\[picture \d: [0-9a-f]{6}\]"
     assert re.fullmatch(
-        rf"\n{picture}f3 develops a piece\.\n\nAfter 1 e4 e5 2 {picture}f3 hits e5\.\n", text
+        rf"\u00b61 {picture}f3 develops a piece\.\n\u00b62 After 1 e4 e5 2 {picture}f3 hits e5\.\n",
+        text,
     ), text
 
 

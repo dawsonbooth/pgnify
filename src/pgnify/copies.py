@@ -4,25 +4,29 @@ to copy and where; the tool copies the passage named, or fails and copies nothin
 a copy is given and made, and the server serves this build_pgn under its name.
 
 A copy begins where its from words stand on its page, once, and ends where its to words next end,
-which on an EPUB may be on the next page. It reads the page's text as doc_text gives it, from the
-text layer or the EPUB's own text, never an OCR reading. build_pgn's pieces, which the model
-gives, say which letter each figurine of the book is; they are applied to every comment."""
+which on an EPUB may be on the next page. In an EPUB it may instead name paragraphs by the numbers
+doc_text gives them, and take them whole, from and to only trimming their ends. It reads the page's
+text as doc_text gives it, from the text layer or the EPUB's own text, never an OCR reading.
+build_pgn's pieces, which the model gives, say which letter each figurine of the book is; they are
+applied to every comment."""
 
 import difflib
 import itertools
+import json
 import re
 import unicodedata
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from types import TracebackType
-from typing import Any, Required, TypedDict, cast, get_type_hints
+from typing import Any, NamedTuple, Required, TypedDict, cast, get_type_hints
 
 import pymupdf
 
 from pgnify import chess_tools, doc_tools
-from pgnify.paragraphs import paragraph_starts
+from pgnify.doc_tools import SOFT_HYPHEN
+from pgnify.paragraphs import ONLY_PICTURES, Numbers, paragraph_numbers
+from pgnify.prose import LINE_END_HYPHEN
 
-SOFT_HYPHEN = "\u00ad"
 # A copied passage longer than twice this many words is shown by its first and last words.
 _SHOWN = 5
 # What an error shows of the page's text: the characters before and after the place where the
@@ -46,6 +50,14 @@ _QUOTES = {
     **dict.fromkeys("'\u2018\u2019", "['\u2018\u2019]"),
     **dict.fromkeys('"\u201c\u201d', '["\u201c\u201d]'),
 }
+# The advice where a copy would cross, or end at, a page that ends with a picture.
+_ADVICE = (
+    "Give to as the words before the picture, or as the picture to keep it; give what the page "
+    "break splits, such as a move, as a text part; and begin the next copy with from on the "
+    "words that follow."
+)
+# A paragraph's number as doc_text prints it.
+_QUOTED_NUMBER = re.compile(r"\u00b6\s*\d")
 # A picture's id as doc_text prints it.
 _IDENTIFIER = re.compile(doc_tools.PICTURE_ID)
 _LETTERS = "KQRBN"
@@ -54,8 +66,9 @@ Copy = TypedDict(
     "Copy",
     {
         "page": Required[int],
-        "from": Required[str],
-        "to": Required[str],
+        "paragraph": int | list[int],
+        "from": str,
+        "to": str,
         "fix": list[list[str]],
     },
     total=False,
@@ -91,23 +104,34 @@ class CopyingGameSpec(TypedDict, total=False):
     result: str
 
 
-COPIES = """A comment may also be a list of parts, each text or a copy of the book's words: {page,
-from, to, fix}. from is the words the passage begins with, whole, with punctuation, as doc_text
-shows them, standing on the page once; to is the words it ends with, the first place after from
-that has them, on that page or, in an EPUB only, the next: in a PDF, or where an EPUB's page ends
-with a picture, a copy stays on its page, and the next page's part is a copy of its own.
+COPIES = (
+    """A comment may also be a list of parts, each text or a copy of the book's words: {page,
+paragraph, from, to, fix}. In an EPUB, paragraph is a number doc_text gives on the page, or [first,
+last]: the copy takes those paragraphs whole, the last to its end even where it runs on over the
+next pages. from and to are then optional: from trims the start of the first paragraph, and to the
+end of the last. Without paragraph, as in a PDF, from is the words the copy begins with, standing
+once on the page, and to is the words it ends with, at the first place after from that has them, on
+that page or, in an EPUB, the next. from and to are whole words, with punctuation, as doc_text
+shows them. Where a page ends with a picture, the layout may have printed a figurine there twice,
+or apart from its square. No copy runs on past such a page, and a copy of a paragraph that ends
+there names its end with to, unless the paragraph is a picture alone. """
+    + _ADVICE
+    + """
 A picture whose piece is known is a letter in doc_text and in the copy: quote it as the letter,
 "Nf3", or as its mark, "[picture 1: 0ebed3] f3", in from, to or a fix's printed; the copy has the
 letter. A copy may not begin or end inside such a move: from begins at the piece or before it, and
 to ends after the move's square. A picture whose piece is not known stays a mark.
 Spaces and line breaks between words do not matter, and ' and \u2019 match alike in from and to, as
-" and \u201c \u201d do; the copy keeps the book's own characters. In an EPUB, a paragraph, heading
-or list item begins a line; a PDF has no such marks, so between a PDF's paragraphs put a "\\n" text
-part. A copy that cannot be made is an error, and nothing is copied. fix, optional, is a list of
-[printed, written]: each printed, once in the passage, within one line, and anywhere, even inside a
-word, is replaced by written, which may be empty. Parts are joined with spaces, except at a line
-break a text part begins or ends with. The result also has copied (each copy's path, first and last
-five words, word count), fixed, and repeated (a copy overlapping an earlier one)."""
+" and \u201c \u201d do; the copy keeps the book's own characters. doc_text's numbers, such as
+\u00b63, are not the book's text: give them as paragraph. In an EPUB, each paragraph begins a line
+of the copy; in a PDF, put a "\\n" text part between paragraphs. A copy that cannot be made is an
+error, and nothing is copied. fix, optional, is a list of [printed, written]: each printed, once in
+the passage, within one line, and anywhere, even inside a word, is replaced by written, which may be
+empty. Parts are joined with spaces, except at a line break a text part begins or ends with; two
+copies in a row, the first ending a paragraph and the second beginning one, go on lines of their
+own. The result also has copied (each copy's path, first and last five words, word count), fixed,
+and repeated (a copy overlapping an earlier one)."""
+)
 
 PIECES = """pieces, optional: the piece of each figurine the book prints, as the book's key gives
 them, an object such as {"0ebed3": "N", "♗": "B", "¢": "K"}. A key is a picture's id as doc_text
@@ -161,8 +185,12 @@ def build_pgn(
     pictures = these
     others = chess_tools.figurine_readings(recorded, besides=name, withdrawn=withdrawn)[0]
     whole = chess_tools.read_spec(spec)
+    # The comments the part gives, which a merge puts into the game as they are: those are read
+    # afresh, and a check kept for a comment the part does not give still holds.
+    part_comments = _comment_ids(whole)
     replaced: list[tuple[str, Any]] = []
     saved: dict[str, str] = {}
+    checks: dict[tuple[str, int, str], list[str]] = {}
     game_pieces = {key: letter for key, letter in (pieces or {}).items() if letter is not None}
     if after is not None:
         record = chess_tools.saved_game(name, store)
@@ -172,6 +200,10 @@ def build_pgn(
         pictures, characters, _ = split_pieces(game_pieces)
         _keep_saved_moves(pictures, record["pictures"])
         saved = record["pictures"]
+        checks = {
+            _check_key(item["path"], item["part"], item["copy"]): item["check"]
+            for item in record["checks"]
+        }
     # What the saved game read holds, so that a part changes no saved move.
     known = others | saved | pictures
     kept = {
@@ -182,7 +214,7 @@ def build_pgn(
     if after is not None:
         whole, replaced = chess_tools.merge_part(record, whole, after, known)
     with _Pages(book, known) as pages:
-        copier = _Copier(pages, characters)
+        copier = _Copier(pages, characters, checks, part_comments)
         built = chess_tools.with_saved_pictures(
             chess_tools.build_game(whole, known, copier.text), saved
         )
@@ -204,7 +236,7 @@ def build_pgn(
             name,
             store,
             figurines,
-            {"spec": whole, "pieces": game_pieces, "given": given},
+            {"spec": whole, "pieces": game_pieces, "given": given, "checks": copier.checks},
             listed,
             {*these, *withdrawn},
         )
@@ -217,6 +249,21 @@ def build_pgn(
         )
         keep_pieces(result, figurines, {p: these[p] for p in these if p in used}, withdrawn, name)
     return result
+
+
+def _comment_ids(node: Any) -> set[int]:
+    """The identity of each comment given as a list of parts anywhere in a spec."""
+    if isinstance(node, dict):
+        found = {id(node["comment"])} if isinstance(node.get("comment"), list) else set()
+        return found.union(*(_comment_ids(value) for value in node.values()))
+    if isinstance(node, list):
+        return set().union(*(_comment_ids(value) for value in node))
+    return set()
+
+
+def _check_key(path: str, part: int, copy: Mapping[str, Any]) -> tuple[str, int, str]:
+    """Where a copy of paragraphs stands in a game, and what it says, for its saved check."""
+    return path, part, json.dumps(copy, sort_keys=True)
 
 
 def keep_pieces(
@@ -337,19 +384,33 @@ def _with_pieces(
 Place = tuple[int, int]
 
 
-def copy_passage(pages: "_Pages", copy: Copy) -> tuple[str, Place, Place, list[tuple[str, str]]]:
-    """The passage the copy names in the pages of a book, as COPIES describes it, where it begins
-    and ends, and the fixes made in it, or ValueError saying why it cannot be copied."""
+class Passage(NamedTuple):
+    """A passage copied: its text, where it begins and ends, the fixes made in it, and the text as
+    the page has it, before the fixes and the letters."""
+
+    text: str
+    begin: Place
+    end: Place
+    fixed: list[tuple[str, str]]
+    plain: str
+
+
+def copy_passage(pages: "_Pages", copy: Copy) -> Passage:
+    """The passage the copy names in the pages of a book, as COPIES describes it, or ValueError
+    saying why it cannot be copied."""
+    if "paragraph" in copy:
+        return _copy_paragraphs(pages, copy)
     number = copy["page"]
     page = pages.page(number)
     known = pages.known
     text, extents = _joined([page], epub=pages.epub)
     found = _find(text, copy["from"], "begins", known)
     if not found:
-        raise ValueError(
+        message = (
             f"page {number} does not hold {copy['from']!r} as whole words, where the copy "
             f"begins; the nearest text is: {_window(text, _nearest(text, copy['from']), known)}"
         )
+        raise ValueError(_quoted_number_note(message, copy["from"]))
     if len(found) > 1:
         raise ValueError(
             f"page {number} holds {copy['from']!r} {len(found)} times, where the copy begins: "
@@ -357,6 +418,10 @@ def copy_passage(pages: "_Pages", copy: Copy) -> tuple[str, Place, Place, list[t
         )
     begin, after = found[0]
     _not_inside_a_move(text, begin, "begins", known)
+    if pages.epub and number > 1 and begin == extents[0][0]:
+        # A move may be split by the page break, its piece the last picture of the page before.
+        before, spans = _joined([pages.page(number - 1), page])
+        _not_inside_a_move(before, begin + spans[1][0], "begins", known, [spans[0][1]])
     ends = [end for _, end in _find(text, copy["to"], "ends", known) if end >= after]
     following = None
     if not ends and pages.epub:
@@ -379,33 +444,209 @@ def copy_passage(pages: "_Pages", copy: Copy) -> tuple[str, Place, Place, list[t
                 f"this copy with its last words on page {number}, and copy the rest from page "
                 f"{number + 1} as a copy of its own"
             )
-        raise ValueError(message)
+        raise ValueError(_quoted_number_note(message, copy["to"]))
     end = min(ends)
-    _not_inside_a_move(text, end, "ends", known)
+    _not_inside_a_move(text, end, "ends", known, [extents[0][1]] if following else [])
+    if pages.epub and end == extents[0][1] and following is None:
+        try:
+            later = pages.page(number + 1)
+        except ValueError:
+            pass
+        else:
+            both, parts = _joined([page, later])
+            _not_inside_a_move(both, end, "ends", known, [parts[0][1]])
     if end > extents[0][1] and (pictures := _ending_pictures(page)):
         raise ValueError(
             f"page {number} ends with {doc_tools.letter_pictures(pictures, known)}: in an EPUB's "
             f"layout a picture at the end of a page is a diagram or another picture, a figurine "
             f"whose move goes on at the top of page {number + 1}, or a figurine that page "
-            f"{number + 1} prints again there. End this copy with its last words on page "
-            f"{number}, and copy the rest from page {number + 1} as a copy of its own; a fix can "
-            "leave out a figurine printed twice"
+            f"{number + 1} prints again there. {_ADVICE}"
         )
-    # The fixes are made on the page's words as they stand, and the pictures known are written as
-    # letters after. A page that ends with a picture is not copied over, so none is joined across
-    # a page break.
-    passage, fixed = _fixed(text[begin:end], copy.get("fix", []), known)
-    applied: dict[str, str] = {}
-    passage = doc_tools.letter_pictures(passage, known, applied)
-    pages.lettered |= set(applied)
+    passage, fixed = _fixed_and_lettered(pages, text[begin:end], copy)
     last = (number, end) if end <= extents[0][1] else (number + 1, end - extents[1][0])
-    return passage, (number, begin), last, fixed
+    return Passage(passage, (number, begin), last, fixed, text[begin:end])
 
 
-def _not_inside_a_move(text: str, at: int, where: str, known: dict[str, str]) -> None:
+def _fixed_and_lettered(
+    pages: "_Pages", passage: str, copy: Copy
+) -> tuple[str, list[tuple[str, str]]]:
+    """The passage with the copy's fixes made, then the pictures known written as letters."""
+    passage, fixed = _fixed(passage, copy.get("fix", []), pages.known)
+    applied: dict[str, str] = {}
+    passage = doc_tools.letter_pictures(passage, pages.known, applied)
+    pages.lettered |= set(applied)
+    return passage, fixed
+
+
+def _quoted_number_note(message: str, words: str) -> str:
+    """The error message, with a note added if the words quote a paragraph's number, which is
+    doc_text's and not the book's text."""
+    if not _QUOTED_NUMBER.search(words):
+        return message
+    stop = "" if message.endswith("…") else "."
+    return (
+        f"{message}{stop} A number such as \u00b63 or (continues \u00b67 of page 18) is "
+        "doc_text's, not the book's text: name a paragraph by its number in paragraph, and quote "
+        "only the book's words in from and to"
+    )
+
+
+def _copy_paragraphs(pages: "_Pages", copy: Copy) -> Passage:
+    """copy_passage for a copy that names paragraphs: from the start of the first to the end of the
+    last, which runs on over the pages after where the page ends inside it, trimmed by the
+    words of from and to where they are given."""
+    number = copy["page"]
+    known = pages.known
+    pages.page(number)  # No such page is an error of its own.
+    if (numbers := pages.numbers(number)) is None:
+        why = (
+            "a PDF marks no paragraphs"
+            if not pages.epub
+            else "this EPUB's markup cannot be read, so doc_text gives no numbers"
+        )
+        raise ValueError(
+            f"paragraph names a paragraph by the number doc_text gives it, and {why}: name the "
+            "passage by from and to"
+        )
+    first, last = _span(copy["paragraph"])
+    if not numbers.lines:
+        if not (continued := numbers.continues):
+            raise ValueError(f"page {number} begins no paragraph; name the passage by from and to")
+        raise ValueError(
+            f"page {number} begins no paragraph; its text continues paragraph {continued.number} "
+            f"of page {continued.page}, which {{page: {continued.page}, paragraph: "
+            f"{continued.number}}} copies whole"
+        )
+    if not 1 <= first <= last <= len(numbers.lines):
+        raise ValueError(
+            f"page {number} has the paragraphs 1 to {len(numbers.lines)}, not {_named(first, last)}"
+        )
+    line = {at: index for index, at in numbers.lines.items()}
+    covered = [number]
+    shown = [pages.page(number)]
+    text, extents, begun = _blocks(shown, pages.epub)
+    begin_at, last_at = begun[0][line[first]], begun[0][line[last]]
+    # The last paragraph runs on, over as many pages as it takes, to where the next block begins.
+    while (stop := _next_block(begun, last_at)) is None:
+        try:
+            following = pages.page(covered[-1] + 1)
+        except ValueError:
+            break
+        covered.append(covered[-1] + 1)
+        shown.append(following)
+        text, extents, begun = _blocks(shown, pages.epub)
+    last_end = len(text) if stop is None else stop - 1
+    breaks = [last for _, last in extents[:-1]]
+    next_block = _next_block(begun, begin_at)
+    first_end = len(text) if next_block is None else next_block - 1
+    begin = after = begin_at
+    if "from" in copy:
+        words = copy["from"]
+        within = text[begin_at:first_end]
+        found = _find(within, words, "begins", known)
+        where = f"paragraph {first} of page {number}"
+        if not found:
+            message = (
+                f"{where} does not hold {words!r} as whole words, where the copy begins; the "
+                f"nearest text is: {_window(within, _nearest(within, words), known)}"
+            )
+            raise ValueError(_quoted_number_note(message, words))
+        if len(found) > 1:
+            raise ValueError(
+                f"{where} holds {words!r} {len(found)} times, where the copy begins: give more of "
+                f"its words; they stand at {_around(within, found, known)}"
+            )
+        begin, after = found[0][0] + begin_at, found[0][1] + begin_at
+        _not_inside_a_move(text, begin, "begins", known, breaks)
+    end = last_end
+    if "to" in copy:
+        words = copy["to"]
+        within = text[last_at:last_end]
+        ends = [
+            at + last_at for _, at in _find(within, words, "ends", known) if at + last_at >= after
+        ]
+        if not ends:
+            message = (
+                f"paragraph {last} of page {number} holds no {words!r} as whole words ending at "
+                f"or after where the copy begins; the nearest text is: "
+                f"{_window(within, _nearest(within, words), known)}"
+            )
+            raise ValueError(_quoted_number_note(message, words))
+        end = min(ends)
+        _not_inside_a_move(text, end, "ends", known, breaks)
+    for index, page in enumerate(shown):
+        pictures = _ending_pictures(page)
+        if not pictures:
+            continue
+        shown_pictures = doc_tools.letter_pictures(pictures, known)
+        if begin < extents[index][1] < end:
+            raise ValueError(
+                f"paragraph {last} of page {number} runs on past page {covered[index]}, which "
+                f"ends with {shown_pictures}: the layout may have printed a figurine there twice, "
+                f"or apart from its square. {_ADVICE}"
+            )
+        if (
+            end == extents[index][1]
+            and "to" not in copy
+            and not (index == 0 and _is_picture_line(shown[0], line[last], text[last_at:end]))
+        ):
+            raise ValueError(
+                f"paragraph {last} of page {number} ends where page {covered[index]} ends, with "
+                f"{shown_pictures}, which the layout may print there for the next page, or apart "
+                f"from its square. {_ADVICE}"
+            )
+    passage, fixed = _fixed_and_lettered(pages, text[begin:end], copy)
+    return Passage(
+        passage,
+        _place(covered, extents, begin, False),
+        _place(covered, extents, end, True),
+        fixed,
+        text[begin:end],
+    )
+
+
+def _is_picture_line(page: list[tuple[str, bool]], line: int, paragraph: str) -> bool:
+    """Whether the paragraph that begins at the line and runs to the page's end is one line of
+    pictures alone, as a diagram is."""
+    lines = [text for text, _ in page[line:] if text.strip()]
+    return len(lines) == 1 and ONLY_PICTURES.fullmatch(paragraph) is not None
+
+
+def _named(first: int, last: int) -> str:
+    """The paragraph or paragraphs a copy names, in words."""
+    return f"paragraph {first}" if first == last else f"paragraphs {first} to {last}"
+
+
+def _span(paragraph: Any) -> tuple[int, int]:
+    """The first and last number of the paragraphs a copy names, a number or [first, last]."""
+    if isinstance(paragraph, list):
+        return paragraph[0], paragraph[1]
+    return paragraph, paragraph
+
+
+def _next_block(begun: list[dict[int, int]], after: int) -> int | None:
+    """The offset where the first block that begins after the offset begins, on any of the pages,
+    or None."""
+    return min((at for page in begun for at in page.values() if at > after), default=None)
+
+
+def _place(covered: list[int], extents: list[tuple[int, int]], offset: int, ending: bool) -> Place:
+    """The page, of those covered, that the offset in their joined text falls on, and the offset
+    in that page's own text. A passage's end that is a page's end falls on that page."""
+    for page, (first, last) in zip(covered, extents, strict=True):
+        if offset < last or (ending and offset == last):
+            return page, offset - first
+    raise AssertionError("the offset is past the pages' text")
+
+
+def _not_inside_a_move(
+    text: str, at: int, where: str, known: dict[str, str], breaks: Sequence[int] = ()
+) -> None:
     """ValueError if a copy that where, begins or ends, at the place at in the text would cut a
     move in two: its piece is a picture whose letter is known, and its square follows the picture.
-    The message names the move as the copy would give it."""
+    The message names the move as the copy would give it. Where a page break, at one of the offsets
+    in breaks, parts the picture from its square, no copy can quote the move whole, and the message
+    says how to copy around it."""
     picture = doc_tools.ENDING.search(text[:at])
     square = doc_tools.BEGINNING.match(text[at:])
     if (
@@ -415,11 +656,11 @@ def _not_inside_a_move(text: str, at: int, where: str, known: dict[str, str]) ->
         and not doc_tools.promotes(text[: picture.start()])
     ):
         move = known[picture[1]] + square[1]
+        said = f"the copy {where} inside the move {move!r}, whose piece is a picture"
+        if any(picture.start() < page <= at + square.start(1) for page in breaks):
+            raise ValueError(f"{said}, which a page break parts from its square. {_ADVICE}")
         quote = "from its piece" if where == "begins" else "to its end"
-        raise ValueError(
-            f"the copy {where} inside the move {move!r}, whose piece is a picture: quote the "
-            f"move whole, {quote}"
-        )
+        raise ValueError(f"{said}: quote the move whole, {quote}")
 
 
 def _ending_pictures(page: list[tuple[str, bool]]) -> str | None:
@@ -457,16 +698,49 @@ class _Pages:
             self.doc = None
 
     def page(self, number: int) -> list[tuple[str, bool]]:
-        """The lines of a page's text, each with whether it begins a block, a paragraph, a heading
-        or an item of a list, as doc_text marks an EPUB's blocks; a PDF has no such marks."""
+        """The lines of a page's text, each with whether it begins a block of the markup, as
+        doc_text numbers them; a PDF has no such marks."""
         assert self.path is not None, "a copy reads a book"
         if number not in self.read:
             if self.doc is None:
                 self.doc = pymupdf.open(self.path)
             lines = doc_tools.lines_of(self.doc, number)
-            begun = paragraph_starts(self.path).get(number, frozenset()) if self.epub else ()
-            self.read[number] = [(line, index in begun) for index, line in enumerate(lines)]
+            numbers = self.numbers(number)
+            starts = numbers.lines if numbers else ()
+            self.read[number] = [(line, index in starts) for index, line in enumerate(lines)]
         return self.read[number]
+
+    def numbers(self, number: int) -> Numbers | None:
+        """The numbers of the paragraphs that begin on the page, as doc_text gives them; None for a
+        PDF, which marks no paragraphs, and for an EPUB whose markup cannot be read."""
+        return paragraph_numbers(self.path).get(number) if self.epub and self.path else None
+
+    def begins_block(self, place: Place) -> bool:
+        """Whether a block begins at the place, a page and an offset in its text."""
+        page, at = place
+        if not self.epub:
+            return False
+        _, _, (starts,) = _blocks([self.page(page)])
+        return at in starts.values()
+
+    def ends_block(self, place: Place) -> bool:
+        """Whether a block ends at the place, a page and an offset in its text: the next line of
+        the text begins a block, on this page or, if the place is the end of the page's text, on
+        the next that has any."""
+        page, at = place
+        if not self.epub:
+            return False
+        text = _blocks([self.page(page)])[0]
+        if at < len(text):
+            return text[at] == "\n"
+        while True:
+            page += 1
+            try:
+                text, _, (starts,) = _blocks([self.page(page)])
+            except ValueError:
+                return True
+            if text:
+                return 0 in starts.values()
 
 
 class _Copier:
@@ -474,9 +748,21 @@ class _Copier:
     writing each of the characters in the pieces given as its letter, and listing the comments
     that still hold a Unicode figurine. pictures holds the pictures its comments mark."""
 
-    def __init__(self, pages: _Pages, characters: dict[str, str]):
+    def __init__(
+        self,
+        pages: _Pages,
+        characters: dict[str, str],
+        saved: dict[tuple[str, int, str], list[str]] | None = None,
+        part_comments: set[int] | None = None,
+    ):
         self.pages = pages
         self.characters = str.maketrans(characters)
+        # What each copy of paragraphs began and ended with when the game was saved.
+        self.saved = saved or {}
+        # The comments, by identity, that the part being built gave, which are read afresh.
+        self.part_comments = part_comments or set()
+        # What each copy of paragraphs begins and ends with now, to save.
+        self.checks: list[dict[str, Any]] = []
         self.errors: list[dict[str, Any]] = []
         self.copied: list[dict[str, Any]] = []
         self.fixed: list[dict[str, str]] = []
@@ -486,27 +772,35 @@ class _Copier:
         self.pictures: set[str] = set()
 
     def text(self, comment: Comment, path: str) -> str:
-        text = self._text(comment, path)
+        text = self._text(comment, path, id(comment) in self.part_comments)
         self.pictures |= set(chess_tools._PICTURE.findall(text))
         if left := list(dict.fromkeys(_UNICODE_FIGURINE.findall(text))):
             self.figurines_left.append({"path": path, "figurines": left})
         return text
 
-    def _text(self, comment: Comment, path: str) -> str:
+    def _text(self, comment: Comment, path: str, fresh: bool) -> str:
         if isinstance(comment, str):
             return comment.translate(self.characters)
         parts = []
+        # Whether the part before ended a paragraph of the book, being a copy.
+        ended = False
         for index, part in enumerate(comment, start=1):
             if isinstance(part, str):
                 parts.append(part.translate(self.characters))
+                # A part with nothing in it leaves two copies in a row as they were.
+                ended = ended and not part.strip(" \t")
                 continue
             if self.pages.path is None:
                 self.errors.append({"path": path, "message": "name the book to copy from"})
                 continue
             try:
-                passage, begin, end, fixes = copy_passage(self.pages, _copy(part))
+                copy = _copy(part)
+                passage, begin, end, fixes, plain = copy_passage(self.pages, copy)
+                if "paragraph" in copy:
+                    self._check(path, index, copy, plain, fresh)
             except ValueError as error:
                 self.errors.append({"path": path, "message": f"comment part {index}: {error}"})
+                ended = False
                 continue
             passage = passage.translate(self.characters)
             shown = _ends(passage)
@@ -520,14 +814,40 @@ class _Copier:
             self.fixed += [
                 {"path": path, "printed": printed, "written": written} for printed, written in fixes
             ]
-            parts.append(passage)
+            # Copies of the book's paragraphs, one after the other, are lines of their own.
+            parts.append("\n" + passage if ended and self.pages.begins_block(begin) else passage)
+            ended = self.pages.ends_block(end)
         return _assembled(parts)
+
+    def _check(self, path: str, index: int, copy: Copy, plain: str, fresh: bool) -> None:
+        """Keep what a copy of paragraphs begins and ends with, its first and last five words, or
+        ValueError if the game was saved with a copy as given that began and ended with others,
+        since the book's paragraphs may be numbered differently now."""
+        words = plain.split()
+        check = [" ".join(words[:5]), " ".join(words[-5:])]
+        kept = None if fresh else self.saved.get(_check_key(path, index, copy))
+        squeezed = "".join(words)
+        if kept and not (
+            squeezed.startswith("".join(kept[0].split()))
+            and squeezed.endswith("".join(kept[1].split()))
+        ):
+            where = "start" if path == "comment" else path
+            first, last = _span(copy["paragraph"])
+            raise ValueError(
+                f"the comment at {where} copied page {copy['page']}, {_named(first, last)}, which "
+                f'began with "{kept[0]}" and ended with "{kept[1]}" when the game was saved, and '
+                "no longer does. Find the passage with doc_text, and give the comment again in a "
+                f'part with after "{where}", naming the paragraph as doc_text numbers it now'
+            )
+        self.checks.append({"path": path, "part": index, "copy": copy, "check": kept or check})
 
 
 def _copy(part: dict[str, Any]) -> Copy:
     """The part as a copy, or ValueError saying what it lacks or has wrong."""
     said = []
-    if missing := [field for field in _FIELDS if field in Copy.__required_keys__ - set(part)]:
+    # A copy of paragraphs may leave out the words that trim its ends.
+    required = Copy.__required_keys__ | (set() if "paragraph" in part else {"from", "to"})
+    if missing := [field for field in _FIELDS if field in required - set(part)]:
         said.append(f"it has no {', '.join(missing)}")
     if unknown := sorted(set(part) - set(_FIELDS)):
         said.append(f"not a field of a copy: {', '.join(unknown)}")
@@ -536,6 +856,11 @@ def _copy(part: dict[str, Any]) -> Copy:
         for field, kind in _FIELDS.items()
         if field in part and kind in (int, str) and not _is(part[field], kind)
     ]
+    if "paragraph" in part and not _is_paragraph_value(part["paragraph"]):
+        said.append(
+            "paragraph should be a number from 1 on, or [first, last], the last not before "
+            "the first"
+        )
     fix = part.get("fix", [])
     if not isinstance(fix, list) or not all(
         isinstance(pair, list) and len(pair) == 2 and all(isinstance(word, str) for word in pair)
@@ -543,8 +868,27 @@ def _copy(part: dict[str, Any]) -> Copy:
     ):
         said.append("fix should be a list of [printed, written] pairs of text")
     if said:
-        raise ValueError("a copy is {page, from, to, fix}, fix optional: " + "; ".join(said))
+        shape = (
+            "{page, paragraph, from, to, fix}, from, to and fix optional"
+            if "paragraph" in part
+            else "{page, from, to, fix}, fix optional"
+        )
+        raise ValueError(f"a copy is {shape}: " + "; ".join(said))
     return cast(Copy, part)
+
+
+def _is_paragraph_value(value: Any) -> bool:
+    """Whether the value is a paragraph's number, or [first, last], numbers counted from 1, the
+    last not before the first."""
+    if isinstance(value, list):
+        if len(value) != 2:
+            return False
+        numbers = value
+    else:
+        numbers = [value]
+    return all(_is(number, int) and number >= 1 for number in numbers) and (
+        numbers[0] <= numbers[-1]
+    )
 
 
 def _is(value: Any, kind: type) -> bool:
@@ -555,16 +899,27 @@ def _joined(
     pages: list[list[tuple[str, bool]]], epub: bool = True
 ) -> tuple[str, list[tuple[int, int]]]:
     """The lines of the pages as one text, and where each page's lines begin and end in it. Lines
-    are joined by a space, but directly after a hyphen or a soft hyphen, the soft hyphens
-    removed, and after an ellipsis before a picture or a figurine, as in "2...[picture 5: f4c1b7]",
-    where the book's markup has no space; a line that begins a block begins a line of the text,
-    and a page break is joined as a line break is. The lines of a PDF, which marks no paragraphs,
-    are joined by doc_tools.LINE, which no figurine is joined across."""
-    text, glue = "", ""
-    extents = []
+    are joined by a space, but directly after a soft hyphen, the soft hyphens removed, after a
+    hyphen that ends a line after a word, before a word on the next, as prose.LINE_END_HYPHEN
+    reads it, and after an ellipsis before a picture or a figurine, as in
+    "2...[picture 5: f4c1b7]", where the book's markup has no space; a line that begins a block
+    begins a line of the text, and a page break is joined as a line break is. The lines of a PDF,
+    which marks no paragraphs, are joined by doc_tools.LINE, which no figurine is joined across."""
+    text, extents, _ = _blocks(pages, epub)
+    return text, extents
+
+
+def _blocks(
+    pages: list[list[tuple[str, bool]]], epub: bool = True
+) -> tuple[str, list[tuple[int, int]], list[dict[int, int]]]:
+    """_joined, and for each page where each of its lines that begins a block begins in the text,
+    by the line's index on the page."""
+    text, glue, before = "", "", ""
+    extents, begun = [], []
     for page in pages:
         begin = None
-        for line, begins in page:
+        starts = {}
+        for index, (line, begins) in enumerate(page):
             piece = " ".join(line.split())
             clean = piece.replace(SOFT_HYPHEN, "")
             if not clean:
@@ -575,13 +930,17 @@ def _joined(
                 elif glue == " " and text.endswith(("...", "…")) and _FIGURINE.match(clean):
                     pass
                 else:
-                    text += glue if epub or glue != " " else doc_tools.LINE
+                    joint = "" if LINE_END_HYPHEN.search(f"{before}\n{line}") else glue
+                    text += joint if epub or joint != " " else doc_tools.LINE
             if begin is None:
                 begin = len(text)
+            if begins:
+                starts[index] = len(text)
             text += clean
-            glue = "" if piece.endswith(SOFT_HYPHEN) or clean.endswith("-") else " "
+            glue, before = ("" if piece.endswith(SOFT_HYPHEN) else " "), line
         extents.append((len(text) if begin is None else begin, len(text)))
-    return text, extents
+        begun.append(starts)
+    return text, extents, begun
 
 
 def _word(word: str, known: dict[str, str], finding: bool) -> str:
@@ -629,7 +988,8 @@ def _fixed(
 ) -> tuple[str, list[tuple[str, str]]]:
     """The passage with each printed text of the fixes replaced by what is written for it, or
     ValueError when one does not occur in it exactly once, runs over a line break, or two occur
-    in the same place. A space beside an empty written text goes with it."""
+    in the same place. A space beside an empty written text goes with it, and so does a line
+    break, if the text would be left with an empty line or a line break at its start or end."""
     places = []
     for printed, written in fixes:
         parts = printed.split()
@@ -663,6 +1023,10 @@ def _fixed(
             if after == " " and before in ("", " ", "\n"):
                 last += 1
             elif before == " " and after in ("", "\n"):
+                first -= 1
+            elif after == "\n" and before in ("", "\n"):
+                last += 1
+            elif before == "\n" and after == "":
                 first -= 1
         passage = passage[:first] + written + passage[last:]
     return passage, [(printed, written) for printed, written in fixes]

@@ -13,7 +13,7 @@ from support import call_tools, png, write_text_epub
 from pgnify import chess_tools, doc_tools
 from pgnify.chess_tools import read_games, record_pieces
 from pgnify.copies import CopyingGameSpec, _Pages, build_pgn, copy_passage
-from pgnify.doc_tools import doc_search, doc_text, joined_lines, letter_pictures
+from pgnify.doc_tools import doc_search, doc_text, joined_lines, letter_pictures, lines_of
 
 
 def _identifier(book: Path) -> str:
@@ -406,8 +406,9 @@ def test_a_figurine_ending_a_line_is_joined_to_the_square_that_begins_the_next_i
     book, known = broken
     text = doc_text(str(book), 1, known=known)["pages"][0]["text"]
     assert "Black plays dxe5 Qa5+ 7 Kd1 and then 19 Qxe3 (or 19 Kf1)." in text
-    # Not across an empty line: a paragraph that ends with a figurine stays apart from the next.
-    assert "\nNext Q\n\nf3 starts a paragraph." in text
+    # Not across a paragraph's number: a paragraph that ends with a figurine stays apart from the
+    # next.
+    assert "\n\u00b62 Next Q\n\u00b63 f3 starts a paragraph." in text
 
 
 def test_a_hit_and_a_copy_show_the_joined_move_as_doc_text_does(
@@ -673,7 +674,8 @@ def test_a_fix_that_spans_a_page_break_inside_a_paragraph_is_made(tmp_path: Path
     body += "<p>" + " ".join(f"word{i}" for i in range(400)) + "</p>"
     book = write_text_epub(tmp_path / "pages.epub", body)
     last = doc_text(str(book), 1)["pages"][0]["text"].splitlines()[-1].split()[-1]
-    first = doc_text(str(book), 2)["pages"][0]["text"].splitlines()[0].split()[0]
+    with pymupdf.open(book) as doc:
+        first = lines_of(doc, 2)[0].split()[0]
     with _Pages(str(book)) as pages:
         passage = copy_passage(
             pages,

@@ -16,9 +16,10 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import pymupdf
 import session
 
-from pgnify.doc_tools import doc_text
+from pgnify.doc_tools import page_text
 
 # A page, or a range of pages with a hyphen or an en dash, U+2013.
 DASH = "[-\u2013]"
@@ -54,29 +55,29 @@ def score(book: Path, text: str, facts: list[dict[str, Any]] | None) -> dict[str
     lines = [line for line in text.splitlines() if line.strip() and not line.startswith("```")]
     claims = [line for line in lines if not line.lstrip().startswith(("#", "|---", "| ---"))]
     pages_cache: dict[int, str] = {}
+    supported: list[str] = []
+    unsupported: list[dict[str, Any]] = []
+    unchecked = 0
+    with pymupdf.open(book) as doc:
 
-    def page(number: int) -> str:
-        if number not in pages_cache:
-            try:
-                got = doc_text(str(book), number, number)["pages"]
-                pages_cache[number] = " ".join(got[0]["text"].split()) if got else ""
-            except ValueError:
-                pages_cache[number] = ""
-        return pages_cache[number]
+        def page(number: int) -> str:
+            if number not in pages_cache:
+                ok = 1 <= number <= doc.page_count
+                pages_cache[number] = " ".join(page_text(doc[number - 1]).split()) if ok else ""
+            return pages_cache[number]
 
-    supported, unsupported, unchecked = [], [], 0
-    for line in claims:
-        quotes = QUOTED.findall(line)
-        numbers = cited(line)
-        if not quotes or not numbers:
-            unchecked += bool(quotes)
-            continue
-        for quote in quotes:
-            target = " ".join(quote.split())
-            if any(target in page(n) for n in numbers):
-                supported.append(target)
-            else:
-                unsupported.append({"quote": target, "pages": numbers[:6]})
+        for line in claims:
+            quotes = QUOTED.findall(line)
+            numbers = cited(line)
+            if not quotes or not numbers:
+                unchecked += bool(quotes)
+                continue
+            for quote in quotes:
+                target = " ".join(quote.split())
+                if any(target in page(n) for n in numbers):
+                    supported.append(target)
+                else:
+                    unsupported.append({"quote": target, "pages": numbers[:6]})
     moves = MOVE.findall(text)
     long_quotes = [q for q in QUOTED.findall(text) if len(q.split()) > LONG_QUOTE]
     result: dict[str, Any] = {

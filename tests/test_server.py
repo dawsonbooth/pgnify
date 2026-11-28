@@ -108,8 +108,23 @@ def test_build_pgn_says_how_a_comment_copies_from_the_book(primer: Path, tmp_pat
     assert "a copy of the book's words" in description
     assert "fix, optional" in description
     said = " ".join(description.split())
-    assert "in a PDF, or where an EPUB's page ends with a picture, a copy stays on its page" in said
+    assert "Without paragraph, as in a PDF, from is the words the copy begins with" in said
     assert "pieces, optional" in description
+
+
+def test_the_tools_say_how_paragraphs_are_numbered_and_copied_by_their_numbers(
+    primer: Path, tmp_path: Path
+) -> None:
+    tools = _tools(primer, tmp_path)
+    copying = " ".join((tools["build_pgn"].description or "").split())
+    assert "{page, paragraph, from, to, fix}" in copying
+    assert "from and to are then optional" in copying
+    assert "names its end with to, unless the paragraph is a picture alone" in copying
+    assert "begin the next copy with from on the words that follow" in copying
+    reading = " ".join((tools["doc_text"].description or "").split())
+    assert "starts with that paragraph's number, such as \u00b63" in reading
+    assert "(continues \u00b67 of page 18)" in reading
+    assert "A PDF has no numbers" in reading
 
 
 def test_build_pgn_says_to_build_under_the_name_from_the_first_call(

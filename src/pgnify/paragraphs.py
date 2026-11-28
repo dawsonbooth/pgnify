@@ -1,21 +1,34 @@
-"""Where an EPUB's paragraphs begin on the lines of its pages' text. An EPUB's XHTML marks each
-paragraph, heading and item of a list as a block, and PyMuPDF lays each block out from a new
-line. A line begins a block where its text, white space aside, starts at a block's start in the
-spine's text: the line is found there by its own text, so no paragraph is inferred from the
-layout, and a line that cannot be found is left unmarked. The layout draws a list's marker,
-such as a bullet, that the XHTML does not hold, so a line whose first short word cannot be found
-is looked for again without it."""
+"""Where an EPUB's paragraphs begin on the lines of its pages' text, and their numbers. An EPUB's
+XHTML marks each paragraph, heading, item of a list and table cell as a block, and PyMuPDF lays
+each block out from a new line. A line begins a block where its text, white space aside, starts at
+a block's start in the spine's text: the line is found there by its own text, so no paragraph is
+inferred from the layout, and a line that cannot be found is left unmarked. The layout draws a
+list's marker, such as a bullet, that the XHTML does not hold, so a line whose first short word
+cannot be found is looked for again without it. A block that begins with a picture, as a block
+that holds only a picture does, has no text to find at its start: a line of only picture marks
+begins one where the markup has such a block, at the place in the text the line before ends. A
+picture begins a block when a line break, the block's end or another picture follows it before any
+text. A picture inside a paragraph's text, such as a figurine the layout draws on a line of its
+own or prints again at a page's end, begins none.
 
+Each page numbers the blocks that begin on it from 1, in order: the numbers doc_text shows and a
+copy of a paragraph names. The numbers depend only on the book file and PyMuPDF's layout of it:
+known pieces and the range of pages asked for do not change them."""
+
+import collections
 import functools
 import re
 import zipfile
+from collections.abc import Callable
 from html.parser import HTMLParser
 from pathlib import Path
 from posixpath import dirname, join, normpath
+from typing import NamedTuple
+from urllib.parse import unquote
 
 import pymupdf
 
-from pgnify.doc_tools import MARK, _lines, page_text
+from pgnify.doc_tools import MARK, SOFT_HYPHEN, _lines, page_text, picture_id
 
 # Elements a browser lays out as blocks, each from a new line, by default.
 BLOCKS = frozenset(
@@ -26,42 +39,121 @@ BLOCKS = frozenset(
     }
 )
 HIDDEN = frozenset({"head", "script", "style", "title"})
+# Elements that draw a picture: an image, and the image an SVG holds.
+PICTURES = frozenset({"img", "image"})
+# The attributes that name the file of a picture.
+SOURCES = frozenset({"src", "href", "xlink:href"})
 SPACE = re.compile(r"\s+")
 # How far ahead in the spine's text a line is looked for, in characters: a short line only near
 # where the line before it ended, so that the same few characters later on are not taken for it.
 SHORT, NEAR, FAR = 12, 400, 20_000
 # The longest first word of a line that may be a list's marker, as "•" or "12.".
 MARKER = 3
+# A line that holds nothing but the marks of pictures.
+ONLY_PICTURES = re.compile(rf"\s*(?:{MARK.pattern}\s*)+")
+
+
+class Continued(NamedTuple):
+    """A paragraph by its number and the page it began on."""
+
+    number: int
+    page: int
+
+
+class Numbers(NamedTuple):
+    """The paragraphs of one page: lines, each line that begins a block, counted from 0, with its
+    number; first, the index of the page's first line that is not blank; and continues, where that
+    line begins no block, the number and page of the last block that began before the page, or
+    None."""
+
+    lines: dict[int, int]
+    first: int | None
+    continues: Continued | None
 
 
 def paragraph_starts(path: str) -> dict[int, frozenset[int]]:
     """For each page of the EPUB at path, counting from 1, the lines of its text, counting from
     0, that begin a block of the book's markup; empty if the markup cannot be read."""
+    return {page: frozenset(numbers.lines) for page, numbers in paragraph_numbers(path).items()}
+
+
+def paragraph_numbers(path: str) -> dict[int, Numbers]:
+    """For each page of the EPUB at path, counting from 1, the numbers of its paragraphs, as
+    Numbers gives them; empty if the markup cannot be read."""
     file = Path(path).resolve()
     stat = file.stat()
-    return _starts(str(file), stat.st_mtime_ns, stat.st_size)
+    return _numbers(str(file), stat.st_mtime_ns, stat.st_size)
 
 
 @functools.lru_cache(maxsize=4)
-def _starts(path: str, _mtime: int, _size: int) -> dict[int, frozenset[int]]:
-    """paragraph_starts, kept for the file as it was when last changed."""
+def _numbers(path: str, _mtime: int, _size: int) -> dict[int, Numbers]:
+    """paragraph_numbers, kept for the file as it was when last changed."""
     try:
-        text, starts = _markup(path)
+        text, starts, pictures, seen = _markup(path)
     except (KeyError, zipfile.BadZipFile):
         return {}
-    found: dict[int, frozenset[int]] = {}
+    found: dict[int, Numbers] = {}
     position = 0
+    # Where each block that begins with a picture stands, with the picture's id.
+    standing: dict[int, list[str | None]] = collections.defaultdict(list)
+    for at, identifier in pictures:
+        standing[at].append(identifier)
+    current: Continued | None = None
     with pymupdf.open(path) as doc:
         for page in doc:
-            begun = set()
-            for index, line in enumerate(_lines(page_text(page))):
-                if (at := _find(text, line, position)) is None:
+            begun: set[int] = set()
+            lines = _lines(page_text(page))
+            index = 0
+            while index < len(lines):
+                line = lines[index]
+                if ONLY_PICTURES.fullmatch(line):
+                    end = index
+                    while end < len(lines) and ONLY_PICTURES.fullmatch(lines[end]):
+                        end += 1
+                    begun.update(_blocks_among(lines[index:end], standing[position], index, seen))
+                    index = end
                     continue
-                if at[0] in starts:
-                    begun.add(index)
-                position = at[1]
-            found[page.number + 1] = frozenset(begun)
+                if (at := _find(text, line, position)) is not None:
+                    if at[0] in starts:
+                        begun.add(index)
+                    position = at[1]
+                index += 1
+            first = next(
+                (i for i, line in enumerate(lines) if line.replace(SOFT_HYPHEN, "").strip()), None
+            )
+            continues = current if first is not None and first not in begun else None
+            if begun:
+                current = Continued(len(begun), page.number + 1)
+            found[page.number + 1] = Numbers(
+                {index: number for number, index in enumerate(sorted(begun), start=1)},
+                first,
+                continues,
+            )
     return found
+
+
+def _blocks_among(
+    lines: list[str], here: list[str | None], first: int, seen: set[str]
+) -> list[int]:
+    """The indexes, counting from first, of those among the lines of pictures that stand together
+    where the blocks that begin with the pictures of the ids here stand, which are used up. A line
+    is a block's if one of its pictures is that of a block there. A block whose picture no line
+    has, as PyMuPDF draws an SVG, is the last line with a picture that the book's markup does not
+    hold, or the last line left. seen has the ids of the pictures the markup holds."""
+    ids = [MARK.findall(line) for line in lines]
+    found = [at for at, picture in enumerate(ids) if any(i in here for i in picture)]
+    found = found[max(0, len(found) - len(here)) :]
+    for at in found:
+        here.remove(next(i for i in ids[at] if i in here))
+    # The blocks left take the last lines with a picture the markup does not hold, then the last
+    # of the other lines.
+    unheld = [at for at, picture in enumerate(ids) if not any(i in seen for i in picture)]
+    for candidates in (unheld, range(len(lines))):
+        left = [at for at in candidates if at not in found]
+        while here and left:
+            found.append(left.pop())
+            here.pop()
+    return sorted(first + at for at in found)
 
 
 def _find(text: str, line: str, position: int) -> tuple[int, int] | None:
@@ -70,7 +162,7 @@ def _find(text: str, line: str, position: int) -> tuple[int, int] | None:
     plain = MARK.sub("", line)
     first, _, rest = plain.strip().partition(" ")
     for tried in [plain] + ([rest] if rest and len(first) <= MARKER else []):
-        chars = SPACE.sub("", tried.replace("­", ""))
+        chars = SPACE.sub("", tried.replace(SOFT_HYPHEN, ""))
         if not chars:
             return None
         ahead = NEAR if len(chars) < SHORT else FAR
@@ -80,8 +172,20 @@ def _find(text: str, line: str, position: int) -> tuple[int, int] | None:
     return None
 
 
-def _markup(path: str) -> tuple[str, set[int]]:
-    """The spine's text, without white space, and where in it each block's text begins."""
+class Markup(NamedTuple):
+    """What an EPUB's markup says of its paragraphs."""
+
+    text: str
+    starts: set[int]
+    pictures: list[tuple[int, str | None]]
+    seen: set[str]
+
+
+def _markup(path: str) -> Markup:
+    """The spine's text, without white space; where in it each block's text begins; in order,
+    where each block that begins with a picture stands, which is where the text after it begins,
+    with the picture's id as page_text gives it, when the picture is in the book; and the ids of
+    all the pictures of the markup."""
     with zipfile.ZipFile(path) as book:
         container = book.read("META-INF/container.xml").decode("utf-8", errors="replace")
         if (package := re.search(r'full-path="([^"]+)"', container)) is None:
@@ -94,55 +198,109 @@ def _markup(path: str) -> tuple[str, set[int]]:
                 items[ident[1]] = href[1]
         text: list[str] = []
         starts: set[int] = set()
+        pictures: list[tuple[int, str | None]] = []
+        seen: set[str] = set()
         size = 0
         for idref in re.findall(r'<itemref\b[^>]*\bidref="([^"]+)"', opf):
             if idref not in items:
                 continue
-            blocks = _Blocks()
             name = normpath(join(dirname(package[1]), items[idref]))
+            blocks = _Blocks(functools.partial(_identifier, book, dirname(name)))
             blocks.feed(book.read(name).decode("utf-8", errors="replace"))
             blocks.close()
             starts |= {size + start for start in blocks.starts}
+            pictures += [(size + at, identifier) for at, identifier in blocks.pictures]
+            seen |= blocks.seen
             text += blocks.text
             size += blocks.size
-    return "".join(text), starts
+    return Markup("".join(text), starts, pictures, seen)
+
+
+def _identifier(book: zipfile.ZipFile, folder: str, source: str) -> str | None:
+    """The id of the picture the markup names by source, in a document in folder, as page_text
+    gives it, or None if the book has no such file."""
+    try:
+        data = book.read(normpath(join(folder, unquote(source.split("#")[0]))))
+    except KeyError:
+        return None
+    return picture_id(data)
 
 
 class _Blocks(HTMLParser):
-    """An XHTML document's text, without white space, and the offsets where a block's text
-    begins."""
+    """An XHTML document's text, without white space, the offsets where a block's text begins, and
+    the offsets where a block that begins with a picture stands: one that a line break, the
+    block's end or another picture follows before any text."""
 
-    def __init__(self) -> None:
+    def __init__(self, identify: Callable[[str], str | None]) -> None:
         super().__init__(convert_charrefs=True)
+        self.identify = identify
         self.text: list[str] = []
         self.size = 0
         self.starts: set[int] = set()
+        self.pictures: list[tuple[int, str | None]] = []
+        self.seen: set[str] = set()
         # Whether a block has opened or closed since the last text.
         self.opened = True
         self.hidden = 0
+        # Whether the open block has begun with a picture.
+        self.pictured = False
+        # That picture's place and id, until text, a line break, the block's end or another
+        # picture says whether it begins the block.
+        self.pending: tuple[int, str | None] | None = None
+
+    def close(self) -> None:
+        super().close()
+        self._end_block()
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         if tag in HIDDEN:
             self.hidden += 1
         elif tag in BLOCKS:
-            self.opened = True
+            self._end_block()
+        elif tag in PICTURES:
+            self._picture(attrs)
+        elif tag == "br":
+            self._begin_block()
 
     def handle_endtag(self, tag: str) -> None:
         if tag in HIDDEN:
             self.hidden = max(0, self.hidden - 1)
         elif tag in BLOCKS:
-            self.opened = True
-
-    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        if tag in BLOCKS:
-            self.opened = True
+            self._end_block()
 
     def handle_data(self, data: str) -> None:
-        chars = SPACE.sub("", data.replace("­", ""))
+        chars = SPACE.sub("", data.replace(SOFT_HYPHEN, ""))
         if self.hidden or not chars:
             return
         if self.opened:
             self.starts.add(self.size)
             self.opened = False
+        # A picture before text is part of the block's text.
+        self.pending = None
         self.text.append(chars)
         self.size += len(chars)
+
+    def _begin_block(self) -> None:
+        """A picture that begins the block, if one is waiting, is the block's own."""
+        if self.pending is not None:
+            self.pictures.append(self.pending)
+            self.pending = None
+
+    def _end_block(self) -> None:
+        self._begin_block()
+        self.opened, self.pictured = True, False
+
+    def _picture(self, attrs: list[tuple[str, str | None]]) -> None:
+        if self.hidden:
+            return
+        source = next((value for name, value in attrs if name in SOURCES and value), None)
+        identifier = self.identify(source) if source else None
+        if identifier:
+            self.seen.add(identifier)
+        # A picture in a block that already holds text is part of that block.
+        if not self.opened:
+            return
+        if self.pictured:
+            self._begin_block()
+        else:
+            self.pictured, self.pending = True, (self.size, identifier)

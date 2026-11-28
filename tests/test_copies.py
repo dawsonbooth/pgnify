@@ -5,21 +5,23 @@ from typing import Any, cast
 
 import pymupdf
 import pytest
-from support import write_text_epub
+from support import foot, write_text_epub
 
-from pgnify import copies, doc_tools
+from pgnify import copies, doc_tools, paragraphs
 from pgnify.chess_tools import read_games
 from pgnify.copies import (
     Copy,
     CopyingGameSpec,
     CopyingMoveSpec,
-    Place,
+    Passage,
+    _Copier,
     _joined,
     _Pages,
     build_pgn,
     copy_passage,
 )
 from pgnify.doc_tools import lines_of
+from pgnify.paragraphs import Continued, Numbers
 
 
 def _lines(book: Path, page: int) -> list[str]:
@@ -28,7 +30,7 @@ def _lines(book: Path, page: int) -> list[str]:
         return lines_of(doc, page)
 
 
-def _passage(book: Path, copy: Copy) -> tuple[str, Place, Place, list[tuple[str, str]]]:
+def _passage(book: Path, copy: Copy) -> Passage:
     with _Pages(str(book)) as pages:
         return copy_passage(pages, copy)
 
@@ -125,9 +127,9 @@ def test_the_words_a_copy_ends_with_on_its_own_page_win_over_those_on_the_next(
     primer: Path,
 ) -> None:
     # "pawn" stands in "stop the pawn" on page 8 and again on page 9.
-    passage, _, end, _ = _passage(primer, {"page": 8, "from": "Sometimes a king", "to": "pawn"})
-    assert passage == "Sometimes a king outside the square can still stop the pawn"
-    assert end[0] == 8
+    passage = _passage(primer, {"page": 8, "from": "Sometimes a king", "to": "pawn"})
+    assert passage.text == "Sometimes a king outside the square can still stop the pawn"
+    assert passage.end[0] == 8
 
 
 def test_the_lines_of_a_page_join_without_a_space_after_an_ellipsis_before_a_figurine() -> None:
@@ -720,9 +722,7 @@ def test_a_copy_across_a_page_that_ends_with_a_picture_is_refused(
     assert str(error.value) == (
         f"page 1 ends with {mark}: in an EPUB's layout a picture at the end of a page is a "
         "diagram or another picture, a figurine whose move goes on at the top of page 2, or a "
-        "figurine that page 2 prints again there. End this copy with its last words on page 1, "
-        "and copy the rest from page 2 as a copy of its own; a fix can leave out a figurine "
-        "printed twice"
+        f"figurine that page 2 prints again there. {ADVICE}"
     )
     # A copy that ends on the page does not run over its end.
     assert _copy(lone_picture, 1, "White might", "by 10").endswith(" by 10")
@@ -796,3 +796,471 @@ def test_a_fix_may_name_one_picture_by_its_numbered_mark_once_its_piece_is_known
         with _Pages(str(inline_picture), {identifier: "N"}) as pages:
             passage = copy_passage(pages, cast(Copy, copy))[0]
         assert passage.replace(doc_tools.LINE, " ") == "2 Bc3 White develops."
+
+
+def _paragraphs(book: Path, page: int, paragraph: int | list[int], **trim: str) -> str:
+    """The text of a copy of the paragraphs, trimmed by from and to, given as from_ and to."""
+    copy: dict[str, Any] = {"page": page, "paragraph": paragraph}
+    copy.update({"from" if key == "from_" else key: value for key, value in trim.items()})
+    return _passage(book, cast(Copy, copy))[0]
+
+
+@pytest.fixture
+def long_paragraph(tmp_path: Path) -> Path:
+    """An EPUB whose second paragraph runs over three pages."""
+    words = " ".join(f"word{number}" for number in range(700))
+    body = f"<p>Intro paragraph.</p><p>{words}</p><p>After it.</p>"
+    return write_text_epub(tmp_path / "long-paragraph.epub", body)
+
+
+def test_a_copy_names_paragraphs_by_the_numbers_doc_text_gives_and_takes_them_whole(
+    primer: Path,
+) -> None:
+    shown = doc_tools.doc_text(str(primer), 9)["pages"][0]["text"]
+    assert "\n¶2 White to move draws\n¶3 White\u2019s king on h8" in shown
+    assert _paragraphs(primer, 9, 2) == "White to move draws"
+    assert _paragraphs(primer, 9, 3) == (
+        "White\u2019s king on h8 is outside the square of the black pawn on h5, and White\u2019s "
+        "own pawn on c6 is about to fall to the king on a6."
+    )
+    # Several paragraphs are on lines of their own, from the first's start to the last's end.
+    assert _paragraphs(primer, 9, [8, 9]) == (
+        "3.Ke5! Kxc6 4.Kf4 h3 5.Kg3 h2 6.Kxh2\n"
+        "The king enters the square of the h-pawn just in time and the game is drawn."
+    )
+
+
+def test_a_copy_of_paragraphs_runs_on_over_the_pages_the_last_paragraph_covers(
+    primer: Path, long_paragraph: Path
+) -> None:
+    whole = (
+        "Sometimes a king outside the square can still stop the pawn by doing two jobs at once. "
+        "Richard Réti showed this in a famous study of 1921."
+    )
+    passage = _passage(primer, {"page": 8, "paragraph": 13})
+    assert passage.text == whole
+    # It ends where the next block begins, on page 9, and places are in each page's own text.
+    assert passage.begin[0] == 8 and passage.end == (9, len("of 1921."))
+    covered = _paragraphs(long_paragraph, 1, 2)
+    assert covered.split()[:2] == ["word0", "word1"] and covered.endswith(" word699")
+    assert len(covered.split()) == 700
+    # The paragraph that follows is not part of it, and the intro is not either.
+    assert "After it." not in covered and "Intro" not in covered
+    assert _paragraphs(long_paragraph, 1, [1, 2]).startswith("Intro paragraph.\nword0 ")
+
+
+def test_from_and_to_trim_the_ends_of_the_paragraphs_a_copy_names(primer: Path) -> None:
+    assert _paragraphs(primer, 9, 7, from_="every step", to="in time.") == (
+        "every step brings it closer both to the h-pawn and to its own pawn on c6. Black "
+        "cannot deal with both threats in time."
+    )
+    assert _paragraphs(primer, 9, 7, from_="Black cannot") == (
+        "Black cannot deal with both threats in time."
+    )
+    assert _paragraphs(primer, 9, 7, to="to the h-pawn") == (
+        "The white king walks down the long diagonal, and every step brings it closer both to "
+        "the h-pawn"
+    )
+    # to is looked for in the last paragraph, from the end of from on; from, in the first.
+    assert _paragraphs(primer, 9, [7, 8], from_="Black cannot", to="Kxc6") == (
+        "Black cannot deal with both threats in time.\n3.Ke5! Kxc6"
+    )
+    # A paragraph that runs on has all its pages for from, as one text.
+    assert _paragraphs(primer, 8, 13, from_="famous study of 1921.") == "famous study of 1921."
+    assert _paragraphs(primer, 8, 13, from_="of 1921.") == "of 1921."
+
+
+def test_from_and_to_are_looked_for_only_in_the_paragraphs_named(primer: Path) -> None:
+    # "the square" stands in paragraphs 3 and 9 of the page, and once in paragraph 3.
+    assert _paragraphs(primer, 9, 3, from_="the square") == (
+        "the square of the black pawn on h5, and White\u2019s own pawn on c6 is about to fall to "
+        "the king on a6."
+    )
+    # "enters" stands only outside paragraph 3, "king" twice inside it.
+    with pytest.raises(ValueError, match=r"paragraph 3 of page 9 does not hold 'enters' as whole"):
+        _paragraphs(primer, 9, 3, from_="enters")
+    with pytest.raises(ValueError, match=r"paragraph 3 of page 9 holds 'king' 2 times"):
+        _paragraphs(primer, 9, 3, from_="king")
+    # "a6." stands in paragraph 3 only: it does not end paragraphs 4 to 5.
+    with pytest.raises(ValueError, match=r"paragraph 5 of page 9 holds no 'a6\.' as whole words"):
+        _paragraphs(primer, 9, [4, 5], to="a6.")
+    # to ends the copy after from, in the last paragraph.
+    with pytest.raises(ValueError, match="holds no 'If' as whole words ending at or after"):
+        _paragraphs(primer, 9, 5, from_="Black pushes", to="If")
+
+
+def test_a_copy_of_paragraphs_may_not_begin_inside_a_move_whose_piece_is_a_picture(
+    lone_picture: Path,
+) -> None:
+    (identifier,) = re.findall(r"\[picture \d+: ([0-9a-f]{6})\]", _lines(lone_picture, 2)[0])
+    copy: Copy = {"page": 1, "paragraph": 15, "from": "c1 and only"}
+    with _Pages(str(lone_picture), {identifier: "R"}) as pages:
+        with pytest.raises(ValueError, match="begins inside the move 'Rc1'"):
+            copy_passage(pages, copy)
+        copy = {"page": 1, "paragraph": 15, "from": "Rc1 and only"}
+        passage = copy_passage(pages, copy)[0]
+    assert passage == "Rc1 and only then consider the knight manoeuvre."
+
+
+def test_a_copy_of_paragraphs_may_not_end_inside_a_move_whose_piece_is_a_picture(
+    tmp_path: Path,
+) -> None:
+    figurine = '<img src="board.png" alt="N"/>'
+    book = write_text_epub(tmp_path / "move.epub", f"<p>Then 2 {figurine} f3 develops.</p>")
+    identifier = _identifier(book)
+    with _Pages(str(book), {identifier: "N"}) as pages:
+        with pytest.raises(ValueError, match="ends inside the move 'Nf3'"):
+            copy_passage(pages, {"page": 1, "paragraph": 1, "to": "Then 2 N"})
+        passage = copy_passage(pages, {"page": 1, "paragraph": 1, "to": "Nf3"})[0]
+    assert passage == "Then 2 Nf3"
+
+
+def test_a_paragraph_is_refused_in_a_pdf_and_in_an_epub_whose_markup_cannot_be_read(
+    two_pages: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with pytest.raises(ValueError) as error:
+        _passage(two_pages, {"page": 1, "paragraph": 1})
+    assert str(error.value) == (
+        "paragraph names a paragraph by the number doc_text gives it, and a PDF marks no "
+        "paragraphs: name the passage by from and to"
+    )
+    book = write_text_epub(tmp_path / "unreadable.epub", "<p>Some words here.</p>")
+
+    def unreadable(path: str) -> None:
+        raise KeyError(path)
+
+    monkeypatch.setattr(paragraphs, "_markup", unreadable)
+    assert "¶" not in doc_tools.doc_text(str(book), 1)["pages"][0]["text"]
+    with pytest.raises(ValueError) as error:
+        _passage(book, {"page": 1, "paragraph": 1})
+    assert str(error.value) == (
+        "paragraph names a paragraph by the number doc_text gives it, and this EPUB's markup "
+        "cannot be read, so doc_text gives no numbers: name the passage by from and to"
+    )
+    # Without paragraph, the same book copies by from and to.
+    assert _copy(book, 1, "Some words", "here.") == "Some words here."
+
+
+def test_a_paragraph_the_page_does_not_have_is_refused_naming_the_pages_numbers(
+    primer: Path,
+) -> None:
+    with pytest.raises(ValueError, match=r"page 9 has the paragraphs 1 to 9, not paragraph 10$"):
+        _passage(primer, {"page": 9, "paragraph": 10})
+    with pytest.raises(
+        ValueError, match=r"page 9 has the paragraphs 1 to 9, not paragraphs 8 to 10$"
+    ):
+        _passage(primer, {"page": 9, "paragraph": [8, 10]})
+    with pytest.raises(ValueError, match="no page 99"):
+        _passage(primer, {"page": 99, "paragraph": 1})
+
+
+def test_a_page_that_begins_no_paragraph_is_refused_saying_which_paragraph_it_continues(
+    long_paragraph: Path,
+) -> None:
+    text = doc_tools.doc_text(str(long_paragraph), 2)["pages"][0]["text"]
+    assert text.startswith("(continues ¶2 of page 1) word")
+    with pytest.raises(ValueError) as error:
+        _passage(long_paragraph, {"page": 2, "paragraph": 1})
+    assert str(error.value) == (
+        "page 2 begins no paragraph; its text continues paragraph 2 of page 1, which "
+        "{page: 1, paragraph: 2} copies whole"
+    )
+
+
+@pytest.mark.parametrize("kind", ["paragraph", "no paragraph"])
+@pytest.mark.parametrize("where", ["from", "to"])
+def test_words_that_quote_a_paragraphs_number_are_refused_saying_it_is_doc_texts(
+    primer: Path, kind: str, where: str
+) -> None:
+    copy: dict[str, Any] = {"page": 9, "from": "White to move", "to": "draws"}
+    if kind == "paragraph":
+        copy = {"page": 9, "paragraph": 2}
+    copy[where] = "¶2 White to move draws"
+    with pytest.raises(ValueError, match=r"is doc_text's, not the book's text") as error:
+        _passage(primer, cast(Copy, copy))
+    assert "name a paragraph by its number in paragraph" in str(error.value)
+    assert "(continues ¶7 of page 18)" in str(error.value)
+
+
+@pytest.mark.parametrize(
+    "paragraph", [0, -1, "2", True, 1.5, [], [2], [3, 2], [1, 2, 3], [1, "2"], [0, 1], None]
+)
+def test_a_copys_paragraph_is_a_number_or_a_first_and_a_last(primer: Path, paragraph: Any) -> None:
+    spec: CopyingGameSpec = {"comment": [{"page": 9, "paragraph": paragraph}]}
+    result = _built(primer, spec)
+    assert result["ok"] is False
+    assert result["errors"][0]["message"] == (
+        "comment part 1: a copy is {page, paragraph, from, to, fix}, from, to and fix optional: "
+        "paragraph should be a number from 1 on, or [first, last], the last not before the first"
+    )
+
+
+def test_a_copy_of_paragraphs_needs_no_from_or_to_and_a_copy_by_words_needs_both(
+    primer: Path,
+) -> None:
+    result = _built(primer, {"comment": [{"page": 9, "paragraph": 2}]})
+    assert result["ok"] is True, result["errors"]
+    assert result["copied"] == [{"path": "comment", "text": "White to move draws", "words": 4}]
+    result = _built(primer, {"comment": [{"page": 9}]})
+    assert result["errors"][0]["message"] == (
+        "comment part 1: a copy is {page, from, to, fix}, fix optional: it has no from, to"
+    )
+
+
+ADVICE = (
+    "Give to as the words before the picture, or as the picture to keep it; give what the page "
+    "break splits, such as a move, as a text part; and begin the next copy with from on the "
+    "words that follow."
+)
+
+
+def test_a_paragraph_that_runs_on_past_a_page_ending_with_a_figurine_is_copied_in_two(
+    lone_picture: Path,
+) -> None:
+    mark = _lines(lone_picture, 1)[-1].strip()
+    (identifier,) = re.findall(r"^\[picture \d+: ([0-9a-f]{6})\]$", mark)
+    with pytest.raises(ValueError) as error:
+        _passage(lone_picture, {"page": 1, "paragraph": 15})
+    assert str(error.value) == (
+        f"paragraph 15 of page 1 runs on past page 1, which ends with {mark}: the layout may have "
+        f"printed a figurine there twice, or apart from its square. {ADVICE}"
+    )
+    # A copy that stops on the page, or begins on the next, does not cross its end. The figurine
+    # at the page's foot is the layout's, printed again at the top of page 2, where the move is.
+    first: Copy = {"page": 1, "paragraph": 15, "to": "by 10"}
+    second: Copy = {"page": 1, "paragraph": 15, "from": "Rc1 and"}
+    assert _passage(lone_picture, first)[0].endswith(
+        "developing [picture 1: " + identifier + "] by 10"
+    )
+    result = _built(
+        lone_picture, {"comment": [dict(first), dict(second)]}, pieces={identifier: "R"}
+    )
+    assert result["ok"] is True, result["errors"]
+    assert read_games(result["pgn"])[0].comment == (
+        "White might continue developing R by 10 Rc1 and only then consider the knight manoeuvre."
+    )
+
+
+def test_the_places_of_a_copy_of_paragraphs_let_repeated_find_it_overlapping_a_copy_by_words(
+    primer: Path,
+) -> None:
+    spec: CopyingGameSpec = {
+        "moves": [
+            {"san": "e4", "comment": [{"page": 9, "paragraph": 7}]},
+            {"san": "e5", "comment": [{"page": 9, "from": "Black cannot", "to": "in time."}]},
+        ]
+    }
+    result = _built(primer, spec)
+    assert result["ok"] is True, result["errors"]
+    assert [item["path"] for item in result["repeated"]] == ["1b"]
+    assert result["repeated"][0]["also_at"] == "1w"
+
+
+def test_copies_of_whole_paragraphs_in_a_row_are_on_lines_of_their_own(primer: Path) -> None:
+    spec: CopyingGameSpec = {
+        "comment": [{"page": 9, "paragraph": 6}, {"page": 9, "paragraph": [7, 7]}],
+    }
+    result = _built(primer, spec)
+    assert result["ok"] is True, result["errors"]
+    (game,) = read_games(result["pgn"])
+    assert game.comment == (
+        "Why the Diagonal Helps\nThe white king walks down the long diagonal, and every step "
+        "brings it closer both to the h-pawn and to its own pawn on c6. Black cannot deal with "
+        "both threats in time."
+    )
+    # A copy by from and to that ends a paragraph and one that begins the next are joined so too.
+    by_words: CopyingGameSpec = {
+        "comment": [
+            {"page": 9, "from": "Why the", "to": "Helps"},
+            {"page": 9, "from": "The white king", "to": "in time."},
+        ]
+    }
+    (again,) = read_games(_built(primer, by_words)["pgn"])
+    assert again.comment == game.comment
+
+
+def test_other_parts_are_joined_as_they_were_not_by_a_line_break(primer: Path) -> None:
+    ends = {"page": 9, "paragraph": 6}
+    middle = {"page": 9, "from": "Black cannot", "to": "in time."}
+    inside = {"page": 9, "from": "Kxc6", "to": "h2"}
+    # Text between copies, a copy that begins inside a paragraph and one that ends inside one.
+    spec: CopyingGameSpec = {"comment": [ends, "and", ends, middle, inside]}
+    (game,) = read_games(_built(primer, spec)["pgn"])
+    assert game.comment == (
+        "Why the Diagonal Helps and Why the Diagonal Helps Black cannot deal with both threats "
+        "in time. Kxc6 4.Kf4 h3 5.Kg3 h2"
+    )
+
+
+def test_a_copy_runs_over_a_diagram_as_a_paragraph_of_its_own(primer: Path) -> None:
+    # The diagram is a paragraph of its own between two others.
+    passage = _copy(primer, 10, "François-André", "White to move; Black")
+    assert passage.endswith("in 1777.\n[picture 1: ad6a9e]\nWhite to move; Black")
+
+
+def test_a_fix_that_deletes_a_diagram_between_two_paragraphs_leaves_one_line_break(
+    primer: Path,
+) -> None:
+    copy = {"page": 12, "paragraph": [4, 6], "fix": [["[picture 1: 375162]", ""]]}
+    assert _passage(primer, cast(Copy, copy))[0] == "Exercise 1\nWhite to move"
+
+
+def test_a_hyphen_after_a_word_joins_the_next_line_directly_if_that_begins_with_a_word() -> None:
+    def joined(*lines: str) -> str:
+        return _joined([[(line, False) for line in lines]])[0]
+
+    assert joined("clear-", "cut and to the point") == "clear-cut and to the point"
+    assert joined("well- ", "known") == "well-known"
+    # A dash that stands apart, or a sign, or a line that begins with a blank, joins with a space.
+    assert joined("K\u00a0-", "\u00a0Kt\u00a01; 2\u00a0K") == "K - Kt 1; 2 K"
+    assert joined("K\u00a0-", "Kt\u00a01") == "K - Kt 1"
+    assert joined("Pachman -", "Welling") == "Pachman - Welling"
+    assert joined("1.e4 +-", "Black") == "1.e4 +- Black"
+    assert joined("d- ", " and f-pawns") == "d- and f-pawns"
+    assert joined("Larsen (1935-", "), a pawn") == "Larsen (1935- ), a pawn"
+    # Across a page break, and past a line with nothing on it.
+    assert _joined([[("f7-", False)], [("pawn", False)]])[0] == "f7-pawn"
+    assert _joined([[("K\u00a0-", False)], [("\u00a0Kt", False)]])[0] == "K - Kt"
+    assert joined("f7-", "", "pawn") == "f7-pawn"
+    # A soft hyphen still joins directly, whatever begins the next line.
+    assert joined("inevi\u00ad", " table") == "inevitable"
+
+
+def test_a_copy_across_a_break_after_the_dash_of_a_move_keeps_the_books_spacing(
+    tmp_path: Path,
+) -> None:
+    lines = ["Check: 1 R - R 7, K\u00a0-", "\u00a0Kt\u00a01; 2\u00a0K - Kt 2."]
+    book = write_text_epub(tmp_path / "dash.epub", "<p>" + "<br/>".join(lines) + "</p>")
+    assert _copy(book, 1, "Check:", "Kt 2.") == "Check: 1 R - R 7, K - Kt 1; 2 K - Kt 2."
+
+
+def test_a_paragraph_copied_whole_to_the_end_of_a_page_that_ends_with_a_picture_is_refused(
+    tmp_path: Path,
+) -> None:
+    figurine = '<img src="board.png" alt="R"/>'
+
+    def body(lines: int) -> str:
+        prose = "".join(f"<p>Line {n} of the plain prose.</p>" for n in range(lines))
+        after = "".join(f"<p>Next {n} text of the following page.</p>" for n in range(60))
+        words = "White might continue developing by 10."
+        return f"{prose}<p>{words}</p><p>{figurine} c1 and so.</p>{after}"
+
+    book = foot(tmp_path, range(10, 20), body)
+    mark = _lines(book, 1)[-1].strip()
+    (identifier,) = re.findall(r"\[picture \d+: ([0-9a-f]{6})\]", mark)
+    # The paragraph that ends the page has the picture on a line of its own, apart from its words.
+    number = max(paragraphs.paragraph_numbers(str(book))[1].lines.values())
+    assert _lines(book, 1)[-2].endswith("by 10.")
+    refused = (
+        f"paragraph {number} of page 1 ends where page 1 ends, with {mark}, which the layout may "
+        f"print there for the next page, or apart from its square. {ADVICE}"
+    )
+    for paragraph in (number, [number - 1, number]):
+        with pytest.raises(ValueError) as error:
+            _passage(book, {"page": 1, "paragraph": paragraph})
+        assert str(error.value) == refused
+    # With to, on the words before the picture, or on the picture to keep it, it is copied.
+    words = "White might continue developing by 10."
+    assert _paragraphs(book, 1, number, to="by 10.") == words
+    assert _paragraphs(book, 1, number, to=mark) == f"{words} {mark}"
+    with _Pages(str(book), {identifier: "R"}) as pages:
+        passage = copy_passage(pages, {"page": 1, "paragraph": number, "to": "R"})[0]
+    assert passage == f"{words} R"
+    # A copy that ends before the end of the page is no such case.
+    assert _paragraphs(book, 1, number - 1) == f"Line {number - 2} of the plain prose."
+
+
+def test_a_paragraph_that_is_a_diagram_alone_at_the_foot_of_a_page_is_copied_whole(
+    tmp_path: Path,
+) -> None:
+    def body(lines: int) -> str:
+        prose = "".join(
+            f"<p>Line {n} of the plain prose that fills the page up.</p>" for n in range(lines)
+        )
+        after = "".join(f"<p>Next {n} text of the following page.</p>" for n in range(60))
+        return f'{prose}<div><img src="board.png" alt="D"/></div>{after}'
+
+    book = foot(tmp_path, range(8, 24), body)
+    number = max(paragraphs.paragraph_numbers(str(book))[1].lines.values())
+    assert re.fullmatch(r"\[picture 1: [0-9a-f]{6}\]", _paragraphs(book, 1, number))
+
+
+class _Stub:
+    """Pages of an EPUB as the layout gives them, where a move is split by a page break: the
+    piece is the last picture of page 1, and its square begins page 2."""
+
+    def __init__(self) -> None:
+        self.path = "stub.epub"
+        self.epub = True
+        self.lettered: set[str] = set()
+        self.known = {"abcdef": "Q"}
+        self.read = {
+            1: [("If Black plays 33...Kg8 34 [picture 1: abcdef]", True)],
+            2: [("h6 and 35 [picture 1: abcdef] g7#.", False)],
+        }
+
+    def page(self, number: int) -> list[tuple[str, bool]]:
+        if number not in self.read:
+            raise ValueError(f"no page {number}")
+        return self.read[number]
+
+    def numbers(self, number: int) -> Numbers:
+        return Numbers({0: 1}, 0, None) if number == 1 else Numbers({}, 0, Continued(1, 1))
+
+
+def test_a_copy_may_not_begin_or_end_inside_a_move_that_a_page_break_splits() -> None:
+    pages: Any = _Stub()
+    # No copy can quote such a move whole, so the advice is how to copy around it.
+    says = (
+        r"the copy {} inside the move 'Qh6', whose piece is a picture, which a page break parts "
+        r"from its square\. " + re.escape(ADVICE)
+    )
+    for copy, where in (
+        ({"page": 1, "from": "If Black", "to": "34 Q"}, "ends"),
+        ({"page": 2, "from": "h6 and", "to": "g7#."}, "begins"),
+        ({"page": 1, "paragraph": 1, "to": "34 Q"}, "ends"),
+        ({"page": 1, "paragraph": 1, "from": "h6 and"}, "begins"),
+    ):
+        with pytest.raises(ValueError, match=says.format(where)):
+            copy_passage(pages, cast(Copy, copy))
+    # Ending before the move, and beginning after its square, are no cut; the move is typed.
+    assert (
+        copy_passage(pages, {"page": 1, "from": "If Black", "to": "34"})[0]
+        == "If Black plays 33...Kg8 34"
+    )
+    assert copy_passage(pages, {"page": 2, "from": "and 35", "to": "g7#."})[0] == "and 35 Qg7#."
+    passage = copy_passage(pages, {"page": 1, "paragraph": 1, "from": "and 35"})[0]
+    assert passage == "and 35 Qg7#."
+
+
+def test_a_fix_that_deletes_the_first_or_the_last_line_of_a_passage_leaves_no_line_break(
+    tmp_path: Path,
+) -> None:
+    body = '<p>Before.</p><div><img src="board.png" alt=""/></div><p>After it.</p>'
+    book = write_text_epub(tmp_path / "ends.epub", body)
+    mark = re.findall(r"\[picture 1: [0-9a-f]{6}\]", _lines(book, 1)[1])[0]
+    with _Pages(str(book)) as pages:
+        fix = [[mark, ""]]
+        assert _Copier(pages, {}).text(
+            ["See:", {"page": 1, "paragraph": [2, 3], "fix": fix}], "a"
+        ) == ("See: After it.")
+        assert _Copier(pages, {}).text(
+            [{"page": 1, "paragraph": [1, 2], "fix": fix}, "then"], "b"
+        ) == ("Before. then")
+        # Between two paragraphs it leaves one line break, as before.
+        assert _Copier(pages, {}).text([{"page": 1, "paragraph": [1, 3], "fix": fix}], "c") == (
+            "Before.\nAfter it."
+        )
+
+
+def test_a_text_part_with_nothing_in_it_leaves_two_copies_in_a_row_on_lines_of_their_own(
+    primer: Path,
+) -> None:
+    first, second = {"page": 9, "paragraph": 6}, {"page": 9, "paragraph": 7}
+    with _Pages(str(primer)) as pages:
+        together = _Copier(pages, {}).text([first, second], "a")
+        assert "\n" in together
+        assert _Copier(pages, {}).text([first, "", second], "b") == together
+        assert _Copier(pages, {}).text([first, " ", second], "c") == together
+        # Words between them are another matter.
+        assert "\n" not in _Copier(pages, {}).text([first, "and", second], "d")

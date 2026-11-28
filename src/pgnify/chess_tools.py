@@ -832,9 +832,9 @@ def _saved_names(store: str) -> str:
 
 def saved_game(name: str | None, store: str | None) -> dict[str, Any]:
     """The game saved as name in the folder store, for a part: its spec, with the pieces its
-    builds were given and the pictures it read, and start, the board it starts from. ValueError
-    for a part without a name, a name with no game saved, and a game with no record or whose PGN
-    has changed since."""
+    builds were given, the pictures it read and the checks of its copies, and start, the board it
+    starts from. ValueError for a part without a name, a name with no game saved, and a game with
+    no record or whose PGN has changed since."""
     if name is None:
         raise ValueError(
             "after adds a part to the game saved under name, so give name; to build a game "
@@ -853,6 +853,7 @@ def saved_game(name: str | None, store: str | None) -> dict[str, Any]:
         record = json.loads(_record_file(store, name).read_text(encoding="utf-8"))
         unchanged = record["pgn"] == _hash(text)
         spec, pieces, pictures = record["spec"], record["pieces"], record["pictures"]
+        checks = record.get("checks", [])
     except (OSError, ValueError, KeyError, TypeError):
         unchanged = False
     if not unchanged:
@@ -862,7 +863,7 @@ def saved_game(name: str | None, store: str | None) -> dict[str, Any]:
             "part"
         )
     start = read_games(text)[0].board()
-    return {"spec": spec, "pieces": pieces, "pictures": pictures, "start": start}
+    return {"spec": spec, "pieces": pieces, "pictures": pictures, "checks": checks, "start": start}
 
 
 def merge_part(
@@ -871,7 +872,8 @@ def merge_part(
     """The record's spec with the part merged into it after the move at after, as build_pgn
     describes, and the comments the part replaced, each as its path and the comment as the spec
     gave it. ValueError says why a part cannot be merged. Pictures are compared as known reads
-    them."""
+    them. The merged spec holds the part's own comment objects, which build_pgn's checks of
+    copied paragraphs rely on."""
     for field in ("headers", "start_fen"):
         if part.get(field):
             raise ValueError(

@@ -1,6 +1,7 @@
 """Helpers and constants shared by the test modules."""
 
 import asyncio
+import re
 import shutil
 import zipfile
 from collections.abc import Awaitable, Callable, Mapping
@@ -14,6 +15,7 @@ from mcp.client.session import ClientRequestContext
 from mcp.types import CallToolResult, ElicitRequestParams, ElicitResult
 
 from pgnify.chess_tools import MoveSpec, render_board
+from pgnify.doc_tools import lines_of
 from pgnify.server import build_server
 
 ROOT = Path(__file__).parents[1]
@@ -81,6 +83,18 @@ def write_text_epub(destination: Path, body: str) -> Path:
         "OEBPS/board.png": png(160, 160, 200),
     }
     return write_epub(destination, files)
+
+
+def foot(folder: Path, lines: range, body: Callable[[int], str]) -> Path:
+    """The first EPUB that body makes, given each number of lines in turn, whose first page ends
+    with a picture on a line of its own, as PyMuPDF lays it out."""
+    for count in lines:
+        book = write_text_epub(folder / f"foot{count}.epub", body(count))
+        with pymupdf.open(book) as doc:
+            last = lines_of(doc, 1)[-1]
+        if re.fullmatch(r"\[picture \d+: [0-9a-f]{6}\]", last.strip()):
+            return book
+    raise AssertionError("no layout ends the page with a picture of its own")
 
 
 class Person:

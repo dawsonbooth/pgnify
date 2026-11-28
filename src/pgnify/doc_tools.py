@@ -7,11 +7,14 @@ import math
 import re
 from collections.abc import Callable, Collection
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pymupdf
 
 from pgnify import tesseract
+
+if TYPE_CHECKING:
+    from pgnify.paragraphs import Numbers
 
 # The most page text one doc_text call gives, in characters, as its docstring says. Claude Code
 # saves a tool result longer than about 50,000 characters to a file instead of passing it on,
@@ -44,6 +47,13 @@ _PROMOTING = re.compile(r"(?:=|[a-h][1-8])$")
 # Between the lines of a PDF's text, which marks no paragraphs, where no picture is joined to a
 # square: a space, kept until the figurines are written.
 LINE = "\u2028"
+# A soft hyphen, which only marks where a word may break.
+SOFT_HYPHEN = "\u00ad"
+
+
+def picture_id(data: bytes) -> str:
+    """The six hex digits that name a picture, from its bytes: the same wherever it appears."""
+    return hashlib.sha1(data).hexdigest()[:6]
 
 
 def doc_info(path: str) -> dict[str, Any]:
@@ -90,13 +100,16 @@ def doc_text(
     known picture stands as a letter, as in "the B is". A picture whose piece is not known stays
     as it is, a diagram among them.
 
-    In an EPUB, an empty line comes before each line that begins a paragraph, a heading or an item
-    of a list, as the book's markup marks them, the page's first line included: a page whose text
-    does not start with an empty line goes on with the paragraph the page before ends, and a line
-    break with no empty line stays within its paragraph. A scanned page's text, where it has any,
-    is a machine reading that may differ from the page: doc_page shows the page as printed. One
-    call gives at most 20,000 characters of text, or one longer page: a longer range is cut after
-    the last whole page that fits, and next_page says where to continue.
+    In an EPUB, each line that begins a paragraph of the markup, headings, items of a list, table
+    cells and diagrams among them, starts with that paragraph's number, such as ¶3, counted from 1
+    on each page; build_pgn copies a paragraph by it. The number is not the book's text. A page
+    that begins inside a paragraph starts with that paragraph's number on the page it began on, as
+    (continues ¶7 of page 18): page 18's paragraph 7. A line without a number goes on with the
+    paragraph above it. A PDF has no numbers, and neither has an EPUB whose markup cannot be read.
+    A scanned page's text, where it has any, is a machine reading that may differ from the page:
+    doc_page shows the page as printed. One call gives at most 20,000 characters of text, or one
+    longer page: a longer range is cut after the last whole page that fits, and next_page says
+    where to continue.
 
     pieces, optional: the piece of each picture the book prints for a piece, as the book's key
     gives them, an object such as {"0ebed3": "N", "9f7cf6": "B"}: a picture's id as this text
@@ -113,8 +126,8 @@ def doc_text(
     text, or one whose text layer seems garbled. The reading is a machine reading of the page,
     never the book's text: Tesseract reads no figurines, evaluation marks or other chess signs,
     which come out as letters or other characters, or not at all, and it may misread or drop any
-    word. Its lines come in the order Tesseract reads the page, column by column, with no empty
-    lines and no picture marks. Pages take a few seconds each, and one call reads at most 10.
+    word. Its lines come in the order Tesseract reads the page, column by column, with no paragraph
+    numbers and no picture marks. Pages take a few seconds each, and one call reads at most 10.
     Where the diagram reader is installed, the boards it finds on a page are left out of the
     reading, so that their pieces are not read as letters, and listed as boards_left_out;
     read_diagram with the page reads them.
@@ -135,11 +148,11 @@ def doc_text(
     epub = Path(path).suffix.lower() == ".epub"
     if epub and ocr:
         raise ValueError("ocr is for a PDF's pages: doc_text gives an EPUB's own text without it")
-    starts: dict[int, frozenset[int]] = {}
+    paragraphs: dict[int, Numbers] = {}
     if epub:
-        from pgnify.paragraphs import paragraph_starts
+        from pgnify.paragraphs import paragraph_numbers
 
-        starts = paragraph_starts(path)
+        paragraphs = paragraph_numbers(path)
     with pymupdf.open(path) as doc:
         _page(doc, last)  # Check the last page now: a range cut short never reaches it.
         toc = doc.get_toc()
@@ -156,7 +169,7 @@ def doc_text(
             if reading is not None:
                 given = reading.of(page, number)
             else:
-                given = {"text": shown.read(page_text(page), starts.get(number, frozenset()), epub)}
+                given = {"text": shown.read(page_text(page), paragraphs.get(number), epub)}
                 if not epub and not page.get_text("text").strip() and page.get_image_info():
                     textless.append(number)
             if pages and size + len(given["text"]) > TEXT_LIMIT:
@@ -183,17 +196,18 @@ class _Shown:
         self.kept_open: dict[str, dict[str, list[str]]] = {}
         self._page: tuple[dict[str, str], dict[str, dict[str, list[str]]]] = ({}, {})
 
-    def read(self, text: str, starts: frozenset[int], across: bool) -> str:
-        """A page's text as doc_text gives it, an empty line before each line, counted from 0,
-        that starts begins, and the known pictures as letters. The pictures changed on the page
-        count once keep says the page is given."""
+    def read(self, text: str, numbers: "Numbers | None", across: bool) -> str:
+        """A page's text as doc_text gives it: each line that begins a paragraph starts with its
+        number, the first line of a page that begins inside a paragraph starts with the paragraph
+        it continues, and the known pictures are letters. The pictures changed on the page count
+        once keep says the page is given."""
         lines = _lines(text)
         used: dict[str, str] = {}
         given = "".join(
-            ("\n" if group[0] in starts else "")
+            _line_mark(numbers, group[0])
             + letter_pictures(" ".join(lines[index] for index in group), self.known, used)
             + "\n"
-            for group in joined_lines(lines, starts, self.known, across)
+            for group in joined_lines(lines, numbers.lines if numbers else (), self.known, across)
         )
         found = {
             picture: self.unsettled[picture]
@@ -207,6 +221,18 @@ class _Shown:
         """Count the page last read as given."""
         self.figurines |= self._page[0]
         self.kept_open |= self._page[1]
+
+
+def _line_mark(numbers: "Numbers | None", line: int) -> str:
+    """What a page's text puts before the line, counted from 0, if the line begins a paragraph, or
+    is the first of a page that begins inside one."""
+    if numbers is None:
+        return ""
+    if line in numbers.lines:
+        return f"\u00b6{numbers.lines[line]} "
+    if numbers.continues and line == numbers.first:
+        return f"(continues \u00b6{numbers.continues.number} of page {numbers.continues.page}) "
+    return ""
 
 
 class _Reading:
@@ -530,8 +556,8 @@ def merged_lines(page: pymupdf.Page) -> list[tuple[pymupdf.Rect, str]]:
     for block in page.get_text("dict")["blocks"]:
         if block["type"] == 1:
             pictures += 1
-            digest = hashlib.sha1(block["image"]).hexdigest()[:6]
-            items = [(block["bbox"], f"[picture {pictures}: {digest}]", True)]
+            mark = f"[picture {pictures}: {picture_id(block['image'])}]"
+            items = [(block["bbox"], mark, True)]
         else:
             items = [(line["bbox"], _line_text(line), False) for line in block["lines"]]
         for box, text, picture in items:

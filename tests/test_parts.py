@@ -1144,3 +1144,136 @@ def test_a_wrong_reading_is_cleared_by_building_the_game_again_with_a_piece_for_
         pieces={"aaaaaa": "B"},
     )
     assert other["ok"] is True, other["errors"]
+
+
+def test_a_game_saved_with_copies_by_from_and_to_builds_a_later_part_that_copies_paragraphs(
+    book: Path, tmp_path: Path
+) -> None:
+    games = Games(tmp_path, book)
+    first = games.build({"moves": [{"san": "e4", "comment": [OPENS]}, {"san": "e5"}]})
+    assert first["ok"] is True, first["errors"]
+    saved = json.loads((games.store / "g.spec.json").read_text())["spec"]
+    assert saved["moves"][0]["comment"] == [OPENS]
+    # A later part copies by paragraph, and the saved copy is read again as it was given.
+    part = {"moves": [{"san": "Nf3", "comment": [{"page": 1, "paragraph": [4, 5]}]}]}
+    result = games.build(part, after="1b")
+    assert result["ok"] is True, result["errors"]
+    assert " ".join(games.pgn().split()).endswith(
+        "1. e4 { White opens with the king pawn and Black copies it. } 1... e5 2. Nf3 "
+        "{ White gambits with 3.f4 exf4 and the game is open. "
+        "The quiet 2.Nf3 is the main alternative. } *"
+    )
+
+
+def _record(games: Games) -> dict[str, Any]:
+    return json.loads((games.store / "g.spec.json").read_text())
+
+
+def test_a_game_keeps_what_each_copy_of_paragraphs_begins_and_ends_with(
+    book: Path, tmp_path: Path
+) -> None:
+    games = Games(tmp_path, book)
+    spec = {"moves": [{"san": "e4", "comment": [{"page": 1, "paragraph": [4, 5]}]}, {"san": "e5"}]}
+    assert games.build(spec)["ok"] is True
+    (check,) = _record(games)["checks"]
+    assert check == {
+        "path": "1w",
+        "part": 1,
+        "copy": {"page": 1, "paragraph": [4, 5]},
+        "check": ["White gambits with 3.f4 exf4", "2.Nf3 is the main alternative."],
+    }
+    # The same part given twice lists no comment it replaced, and the saved check of 1w stands.
+    part = {"moves": [{"san": "Nf3", "comment": [{"page": 1, "paragraph": 1}]}]}
+    assert games.build(part, after="1b")["ok"] is True
+    again = games.build(part, after="1b")
+    assert again["ok"] is True and "replaced_comments" not in again
+    assert _record(games)["checks"][0]["check"] == check["check"]
+    assert len(_record(games)["checks"]) == 2
+
+
+def test_a_copy_of_paragraphs_that_no_longer_begins_and_ends_as_saved_is_an_error_apart(
+    book: Path, tmp_path: Path
+) -> None:
+    games = Games(tmp_path, book)
+    spec = {
+        "comment": [{"page": 1, "paragraph": 4}],
+        "moves": [
+            {"san": "e4", "comment": [{"page": 1, "paragraph": 4}]},
+            {"san": "e5", "comment": [{"page": 1, "paragraph": 5}]},
+        ],
+    }
+    assert games.build(spec)["ok"] is True
+    # The book's paragraphs are numbered differently now: what was paragraph 4 is paragraph 1.
+    record = _record(games)
+    for check in record["checks"]:
+        if check["path"] in ("comment", "1w"):
+            check["check"] = ["White opens with the king", "and Black copies it."]
+    (games.store / "g.spec.json").write_text(json.dumps(record))
+    before = games.pgn()
+    result = games.build({"moves": [{"san": "Nf3"}]}, after="1b")
+    assert result["ok"] is False
+    first, second = result["errors"]
+    assert (first["path"], second["path"]) == ("comment", "1w")
+    assert first["message"] == (
+        'comment part 1: the comment at start copied page 1, paragraph 4, which began with "White '
+        'opens with the king" and ended with "and Black copies it." when the game was saved, and '
+        "no longer does. Find the passage with doc_text, and give the comment again in a part with "
+        'after "start", naming the paragraph as doc_text numbers it now'
+    )
+    assert 'after "1w"' in second["message"]
+    assert games.pgn() == before
+    # The errors name every comment to give again, since a build with errors saves nothing; one
+    # part gives both, each with the paragraph's new number, and they are read afresh.
+    part = {
+        "comment": [{"page": 1, "paragraph": 1}],
+        "moves": [{"san": "e4", "comment": [{"page": 1, "paragraph": 1}]}],
+    }
+    fixed = games.build(part, after="start")
+    assert fixed["ok"] is True, fixed["errors"]
+    assert games.build({"moves": [{"san": "Nf3"}]}, after="1b")["ok"] is True
+
+
+def test_a_saved_check_is_dropped_only_where_the_part_gives_a_comment(
+    book: Path, tmp_path: Path
+) -> None:
+    games = Games(tmp_path, book)
+    copy = {"page": 1, "paragraph": 4}
+    spec = {"moves": [{"san": "e4", "comment": [copy]}, {"san": "e5"}]}
+    assert games.build(spec)["ok"] is True
+    record = _record(games)
+    record["checks"][0]["check"] = ["Then 2 c3 develops", "the knight at once."]
+    (games.store / "g.spec.json").write_text(json.dumps(record))
+    # The same copy given at another move does not clear the saved check of 1w.
+    result = games.build({"moves": [{"san": "Nf3", "comment": [dict(copy)]}]}, after="1b")
+    assert result["ok"] is False
+    assert [error["path"] for error in result["errors"]] == ["1w"]
+
+
+def test_a_game_saved_before_copies_were_checked_builds_a_later_part(
+    book: Path, tmp_path: Path
+) -> None:
+    games = Games(tmp_path, book)
+    spec = {"moves": [{"san": "e4", "comment": [{"page": 1, "paragraph": 4}]}, {"san": "e5"}]}
+    assert games.build(spec)["ok"] is True
+    record = _record(games)
+    del record["checks"]
+    (games.store / "g.spec.json").write_text(json.dumps(record))
+    result = games.build({"moves": [{"san": "Nf3"}]}, after="1b")
+    assert result["ok"] is True, result["errors"]
+    # The record has the check again, taken from the book as it is.
+    (check,) = _record(games)["checks"]
+    assert check["path"] == "1w" and check["check"][0] == "White gambits with 3.f4 exf4"
+
+
+def test_a_changed_trim_of_a_saved_copy_of_paragraphs_is_a_replaced_comment(
+    book: Path, tmp_path: Path
+) -> None:
+    games = Games(tmp_path, book)
+    assert games.build({"moves": [{"san": "e4", "comment": [{"page": 1, "paragraph": 4}]}]})["ok"]
+    trimmed = {"page": 1, "paragraph": 4, "from": "3.f4"}
+    result = games.build({"comment": [trimmed]}, after="1w")
+    assert result["ok"] is True, result["errors"]
+    assert result["replaced_comments"] == [
+        {"path": "1w", "comment": "White gambits with 3.f4 exf4…"}
+    ]
+    assert [item["copy"] for item in _record(games)["checks"]] == [trimmed]
