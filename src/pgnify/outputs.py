@@ -79,7 +79,8 @@ class BookFolder:
 
     @property
     def figurines(self) -> Path:
-        """The file of the pieces the book's figurines were read as, game by game."""
+        """The file of the pieces the book's figurines were read as, game by game, and those the
+        model gave."""
         return self.folder / "pictures.json"
 
 

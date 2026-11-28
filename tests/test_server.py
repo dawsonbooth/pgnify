@@ -112,6 +112,37 @@ def test_build_pgn_says_how_a_comment_copies_from_the_book(primer: Path, tmp_pat
     assert "pieces, optional" in description
 
 
+def test_build_pgn_says_to_build_under_the_name_from_the_first_call(
+    primer: Path, tmp_path: Path
+) -> None:
+    said = " ".join((_tools(primer, tmp_path)["build_pgn"].description or "").split())
+    assert (
+        "Build under the name from the first call. A game with errors is not saved, and the "
+        "outline of a named build shows the game, so building it first without a name only means "
+        "building it twice." in said
+    )
+
+
+def test_doc_text_and_build_pgn_say_to_give_the_pieces_once_and_then_use_letters(
+    primer: Path, tmp_path: Path
+) -> None:
+    tools = _tools(primer, tmp_path)
+    assert "pieces" in tools["doc_text"].input_schema["properties"]
+    text = " ".join((tools["doc_text"].description or "").split())
+    assert "Give the pieces once, as soon as you have read the book's key, before any build" in text
+    assert "From then on doc_text, doc_search and copies show those pictures as letters" in text
+    assert '"[picture 1: 0ebed3] f3!" is "Nf3!" and "[picture 2: 9f7cf6] xf2" is "Bxf2"' in text
+    assert "null for a picture withdraws the piece given for it" in text
+    pieces = " ".join((tools["build_pgn"].description or "").split())
+    assert (
+        "Give the pieces of the pictures once, from the book's key, to doc_text before any"
+        in pieces
+    )
+    assert 'quote it as the letter, "Nf3", or as its mark, "[picture 1: 0ebed3] f3"' in pieces
+    assert "null for a picture withdraws the piece given for it" in pieces
+    assert "From then on doc_text, doc_search and copies show those pictures as letters" in pieces
+
+
 def test_build_pgn_takes_after_and_describes_building_in_parts(
     primer: Path, tmp_path: Path
 ) -> None:

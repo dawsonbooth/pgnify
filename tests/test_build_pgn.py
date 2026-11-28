@@ -284,8 +284,10 @@ def test_build_pgn_reads_figurines_as_far_as_a_line_is_legal_and_reports_where_i
     assert result["pictures"] == {"aaaaaa": "N"}
 
 
-def test_build_pgn_writes_a_figurine_in_a_comment_joined_to_the_rest_of_its_move() -> None:
-    comment = "Or 2 [picture 2: aaaaaa]\n f3, developing the [aaaaaa] by a move."
+def test_build_pgn_joins_a_figurine_in_a_comment_to_its_square_on_the_same_line() -> None:
+    # In a comment, blanks join the figurine to its square but a line break does not, as it does
+    # in a typed move: a comment's lines are joined where the book sets them.
+    comment = "Or 2 [picture 2: aaaaaa]  f3, developing the [aaaaaa] by a move."
     moves: list[MoveSpec] = [
         {"san": "e4"},
         {"san": "e5", "comment": comment},

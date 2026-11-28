@@ -1,12 +1,13 @@
+import json
 import re
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pymupdf
 import pytest
 from support import write_text_epub
 
-from pgnify import copies
+from pgnify import copies, doc_tools
 from pgnify.chess_tools import read_games
 from pgnify.copies import (
     Copy,
@@ -548,10 +549,16 @@ def test_pieces_write_the_letter_of_a_picture_in_a_copy_that_no_move_reads(
         "give each such piece's letter in pieces or in the comment, or leave out a picture that "
         "is not a piece"
     )
-    result = _built(inline_picture, spec, pieces={identifier: "N"})
+    # With the piece given, the page's text has the letter, and the copy ends with it.
+    lettered_to: CopyingGameSpec = {"comment": [{"page": 1, "from": "2", "to": "Nc3"}]}
+    result = _built(inline_picture, lettered_to, pieces={identifier: "N"})
     assert result["ok"] is True, result["errors"]
     assert read_games(result["pgn"])[0].comment == "2 Nc3"
     assert "pictures" not in result  # no move gave it
+    # The quote made before the piece was known still holds.
+    original = _built(inline_picture, spec, pieces={identifier: "N"})
+    assert original["ok"] is True, original["errors"]
+    assert read_games(original["pgn"])[0].comment == "2 Nc3"
 
 
 def test_a_comment_that_still_holds_a_unicode_figurine_is_listed_and_is_no_error(
@@ -617,13 +624,43 @@ def test_pieces_that_contradict_legality_are_an_error_that_names_them(
     assert f"pieces gives the picture {identifier} as Q" in error["message"]
 
 
-def test_pieces_override_what_an_earlier_game_read(tmp_path: Path) -> None:
+def test_pieces_cannot_contradict_what_a_saved_games_moves_read(tmp_path: Path) -> None:
+    spec: CopyingGameSpec = {"moves": [{"san": "e4"}, {"san": "e5"}, {"san": "[0ebed3]c3"}]}
+    kept: dict[str, Any] = {"store": str(tmp_path), "figurines": str(tmp_path / "figurines.json")}
+    # Only a knight can play it, so the moves read it as a knight.
+    assert build_pgn(spec, "a", **kept)["pictures"] == {"0ebed3": "N"}
+    assert build_pgn(spec, "b", **kept)["pictures"] == {"0ebed3": "N"}
+    with pytest.raises(
+        ValueError,
+        match=r"gives the picture 0ebed3 as Q, but the moves of games 'a', 'b' read it as N",
+    ):
+        build_pgn(spec, "c", pieces={"0ebed3": "Q"}, **kept)
+    # Game a replaces its own reading, but game b still reads it as N.
+    with pytest.raises(ValueError, match=r"the moves of game 'b' read it as N: give N, or build"):
+        build_pgn(spec, "a", pieces={"0ebed3": "Q"}, **kept)
+
+
+def test_a_piece_given_in_a_build_is_no_games_reading_but_names_the_games_built_with_it(
+    tmp_path: Path,
+) -> None:
     spec: CopyingGameSpec = {"start_fen": QR_FEN, "moves": [{"san": "[0ebed3]a4"}]}
     kept: dict[str, Any] = {"store": str(tmp_path), "figurines": str(tmp_path / "figurines.json")}
+    record = tmp_path / "figurines.json"
     assert build_pgn(spec, "a", pieces={"0ebed3": "R"}, **kept)["pictures"] == {"0ebed3": "R"}
-    # An earlier game's reading settles it, unless the model gives another.
-    assert build_pgn(spec, "b", **kept)["pictures"] == {"0ebed3": "R"}
-    assert build_pgn(spec, "c", pieces={"0ebed3": "Q"}, **kept)["pictures"] == {"0ebed3": "Q"}
+    # The piece is the model's, kept apart from the games' readings, with the game built with it.
+    assert json.loads(record.read_text()) == {
+        "@given": {"0ebed3": "R"},
+        "a": {},
+        "@built": {"a": {"0ebed3": "R"}},
+    }
+    # Another piece for it is refused, naming the game, until that game is built again with it.
+    with pytest.raises(ValueError, match=r"game 'a' was built with it as R: build that game again"):
+        build_pgn(spec, "b", pieces={"0ebed3": "Q"}, **kept)
+    with pytest.raises(ValueError, match=r"withdraws the picture 0ebed3, but game 'a' was built"):
+        build_pgn(spec, "b", pieces={"0ebed3": None}, **kept)
+    assert build_pgn(spec, "a", pieces={"0ebed3": "Q"}, **kept)["pictures"] == {"0ebed3": "Q"}
+    assert build_pgn(spec, "b", pieces={"0ebed3": "Q"}, **kept)["pictures"] == {"0ebed3": "Q"}
+    assert json.loads(record.read_text())["@given"] == {"0ebed3": "Q"}
 
 
 @pytest.mark.parametrize(
@@ -676,6 +713,8 @@ def test_a_copy_across_a_page_that_ends_with_a_picture_is_refused(
     (identifier,) = re.findall(r"^\[picture \d+: ([0-9a-f]{6})\]$", mark)
     assert f": {identifier}]" in _lines(lone_picture, 2)[0]
     across: Copy = {"page": 1, "from": "White might", "to": "c1 and"}
+    # With the figurine known, the page's text has its letter and the copy ends with it.
+    lettered_across: Copy = {"page": 1, "from": "White might", "to": "Rc1 and"}
     with pytest.raises(ValueError) as error:
         _passage(lone_picture, across)
     assert str(error.value) == (
@@ -688,9 +727,12 @@ def test_a_copy_across_a_page_that_ends_with_a_picture_is_refused(
     # A copy that ends on the page does not run over its end.
     assert _copy(lone_picture, 1, "White might", "by 10").endswith(" by 10")
     # The build reports the refusal as a copy that cannot be made, and copies nothing.
-    refused = _built(lone_picture, {"comment": [dict(across)]}, pieces={identifier: "R"})
+    refused = _built(lone_picture, {"comment": [dict(lettered_across)]}, pieces={identifier: "R"})
     assert refused["ok"] is False and "copied" not in refused
-    assert refused["errors"][0]["message"].startswith("comment part 1: page 1 ends with ")
+    assert refused["errors"][0]["message"].startswith("comment part 1: page 1 ends with R: in an ")
+    # The quote made before the piece was known is refused for the same reason.
+    quoted = _built(lone_picture, {"comment": [dict(across)]}, pieces={identifier: "R"})
+    assert quoted["errors"][0]["message"] == refused["errors"][0]["message"]
     # The passage as two copies, each on its page, has the figurine once.
     top = _lines(lone_picture, 2)[0].split(" c1 ")[0]
     parts: CopyingGameSpec = {
@@ -742,3 +784,15 @@ def test_a_build_opens_the_book_once_however_many_copies_it_makes(
     result = _built(primer, spec)
     assert result["ok"] is True, result["errors"]
     assert len(opened) == 1
+
+
+def test_a_fix_may_name_one_picture_by_its_numbered_mark_once_its_piece_is_known(
+    inline_picture: Path,
+) -> None:
+    identifier = _identifier(inline_picture)
+    # By its mark or by its letter, the fix makes the same text.
+    for printed in (f"[picture 1: {identifier}]", "N"):
+        copy = {"page": 1, "from": "2", "to": "develops.", "fix": [[printed, "B"]]}
+        with _Pages(str(inline_picture), {identifier: "N"}) as pages:
+            passage = copy_passage(pages, cast(Copy, copy))[0]
+        assert passage.replace(doc_tools.LINE, " ") == "2 Bc3 White develops."

@@ -4,6 +4,8 @@ hold only for this layout."""
 
 import hashlib
 import math
+import re
+from collections.abc import Callable, Collection
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +27,23 @@ OCR_PAGES = 10
 PAGE_PIXELS = 1568
 # The most doc_page enlarges a small part of a page, in dots per inch.
 MOST_DPI = 300
+# A picture as page text marks it, with its id.
+PICTURE_ID = r"[0-9a-f]{6}"
+MARK = re.compile(rf"\[picture \d+: ({PICTURE_ID})\]")
+# A move's square or capture, such as "f3", "xf2", "bd2" or "N1d2" without its piece, which a
+# picture before it stands for.
+SQUARE = r"(?:[a-h][1-8]?|[1-8])?x?[a-h][1-8](?![A-Za-z0-9])"
+# A picture, and the blanks that part it from a square or a capture on its line, if one follows.
+_BEFORE_SQUARE = re.compile(MARK.pattern + rf"(?:([ \t]*)(?={SQUARE}))?")
+# What a text ends with, or begins with, where a move may be split: a picture and the blanks after
+# it, and the blanks before a square with the rest of its word.
+ENDING = re.compile(MARK.pattern + r"[ \t]*$")
+BEGINNING = re.compile(rf"[ \t]*({SQUARE}\S*)")
+# What stands before the piece of a promotion, "e8=" or "e8": its picture is no move's piece.
+_PROMOTING = re.compile(r"(?:=|[a-h][1-8])$")
+# Between the lines of a PDF's text, which marks no paragraphs, where no picture is joined to a
+# square: a space, kept until the figurines are written.
+LINE = "\u2028"
 
 
 def doc_info(path: str) -> dict[str, Any]:
@@ -51,6 +70,8 @@ def doc_text(
     last_page: int | None = None,
     ocr: bool = False,
     out_dir: str | None = None,
+    known: dict[str, str] | None = None,
+    unsettled: dict[str, dict[str, list[str]]] | None = None,
 ) -> dict[str, Any]:
     """Extract the text of a page or a range of pages, both ends included, pages counting from 1.
     Each picture on a page appears in the text at its place, as [picture N: id], inside its line
@@ -58,15 +79,34 @@ def doc_text(
     wherever the same picture appears in the book. Some books print the pieces in their moves as
     pictures, which have no letter in the text: give a move printed as
     "2 [picture 1: 0ebed3] c3" to validate_moves and build_pgn as "2 [0ebed3]c3", and they read
-    which piece the picture is from the moves. Do not work out the piece of a picture inside a
-    move yourself, from its image or otherwise. In an EPUB, an empty line comes before each line
-    that begins a paragraph, a heading or an item of a list, as the book's markup marks them, the
-    page's first line included: a page whose text does not start with an empty line goes on with
-    the paragraph the page before ends, and a line break with no empty line stays within its
-    paragraph. A scanned page's text, where it has any, is a machine reading that may differ
-    from the page: doc_page shows the page as printed. One call gives at most 20,000 characters
-    of text, or one longer page: a longer range is cut after the last whole page that fits, and
-    next_page says where to continue.
+    which piece the picture is from the moves. Take a picture's piece only from the book's key,
+    given as pieces, or from the moves; do not work it out from its image.
+
+    A picture whose piece is known is shown as its letter. A piece is known once it is given in
+    pieces here or in build_pgn, or a game saved from this book read it from its moves. A picture
+    before a square or a capture, on its line, is joined to it: "[picture 1: 0ebed3] f3!" is
+    "Nf3!" and "[picture 2: 9f7cf6] xf2" is "Bxf2". In an EPUB the next line of its paragraph
+    counts as its line. In a PDF, which marks no paragraphs, only its own line does. Any other
+    known picture stands as a letter, as in "the B is". A picture whose piece is not known stays
+    as it is, a diagram among them.
+
+    In an EPUB, an empty line comes before each line that begins a paragraph, a heading or an item
+    of a list, as the book's markup marks them, the page's first line included: a page whose text
+    does not start with an empty line goes on with the paragraph the page before ends, and a line
+    break with no empty line stays within its paragraph. A scanned page's text, where it has any,
+    is a machine reading that may differ from the page: doc_page shows the page as printed. One
+    call gives at most 20,000 characters of text, or one longer page: a longer range is cut after
+    the last whole page that fits, and next_page says where to continue.
+
+    pieces, optional: the piece of each picture the book prints for a piece, as the book's key
+    gives them, an object such as {"0ebed3": "N", "9f7cf6": "B"}: a picture's id as this text
+    prints it, and K, Q, R, B or N. Give the pieces once, as soon as you have read the book's key,
+    before any build. They are kept for the book once this call succeeds, and a later letter for a
+    picture replaces an earlier one. From then on doc_text, doc_search and copies show those
+    pictures as letters, and the tools take the letters. null for a picture withdraws the piece
+    given for it, never a game's reading. A piece is refused, naming the game, where a saved game's
+    moves settle the picture as another piece or the game was built with another piece: build that
+    game again. A character is not a picture: those keys are for build_pgn's pieces.
 
     ocr, optional, for a PDF: true to read each page as printed with Tesseract, OCR that runs on
     this computer if it is installed, in place of the text layer: for a scanned page without
@@ -81,9 +121,13 @@ def doc_text(
 
     Returns pages, each with its page number, its section (the table-of-contents entries it falls
     under, outermost first) and its text; and next_page, the first page of the range not given,
-    or null when the whole range was. without_text names the pages of a PDF that have pictures
-    and no text layer, and how to read them. With ocr, ocr names the reading and each page gives
-    boards_left_out, in points, where boards were left out.
+    or null when the whole range was. figurines gives the pieces shown as letters on these pages,
+    {id: letter}; to correct one, give pieces again or build again the game that read it.
+    figurines_unsettled gives the pictures left as marks because saved games read each as
+    different pieces, {id: {piece: [games]}}; build again the game that read it wrongly. If the
+    pieces could not be kept for the book, pieces_not_kept says why. without_text names the pages
+    of a PDF that have pictures and no text layer, and how to read them. With ocr, ocr names the
+    reading and each page gives boards_left_out, in points, where boards were left out.
     """
     last = first_page if last_page is None else last_page
     if last < first_page:
@@ -106,21 +150,63 @@ def doc_text(
             reading = _Reading(path, numbers, out_dir)
         pages: list[dict[str, Any]] = []
         size, textless = 0, []
+        shown = _Shown(known or {}, unsettled or {})
         for number in numbers:
             page = _page(doc, number)
             if reading is not None:
                 given = reading.of(page, number)
             else:
-                text = page_text(page)
-                given = {"text": _given(text, starts.get(number, frozenset()))}
+                given = {"text": shown.read(page_text(page), starts.get(number, frozenset()), epub)}
                 if not epub and not page.get_text("text").strip() and page.get_image_info():
                     textless.append(number)
             if pages and size + len(given["text"]) > TEXT_LIMIT:
-                return _text_result(pages, number, reading, textless)
+                return _text_result(pages, number, reading, textless, shown)
             pages.append({"page": number, "section": _section(toc, number), **given})
+            shown.keep()
             size += len(given["text"])
         following = numbers[-1] + 1
-        return _text_result(pages, following if following <= last else None, reading, textless)
+        return _text_result(
+            pages, following if following <= last else None, reading, textless, shown
+        )
+
+
+class _Shown:
+    """The pictures doc_text writes as letters on the pages it gives, and those it leaves as
+    pictures because the games saved read each as two pieces. known gives the pieces of the
+    pictures, and unsettled the pictures that are left open, with the games behind their readings.
+    The pictures it has written, and those it has left open, on the pages kept, are figurines and
+    kept_open."""
+
+    def __init__(self, known: dict[str, str], unsettled: dict[str, dict[str, list[str]]]):
+        self.known, self.unsettled = known, unsettled
+        self.figurines: dict[str, str] = {}
+        self.kept_open: dict[str, dict[str, list[str]]] = {}
+        self._page: tuple[dict[str, str], dict[str, dict[str, list[str]]]] = ({}, {})
+
+    def read(self, text: str, starts: frozenset[int], across: bool) -> str:
+        """A page's text as doc_text gives it, an empty line before each line, counted from 0,
+        that starts begins, and the known pictures as letters. The pictures changed on the page
+        count once keep says the page is given."""
+        lines = _lines(text)
+        used: dict[str, str] = {}
+        given = "".join(
+            ("\n" if group[0] in starts else "")
+            + letter_pictures(" ".join(lines[index] for index in group), self.known, used)
+            + "\n"
+            for group in joined_lines(lines, starts, self.known, across)
+        )
+        found = {
+            picture: self.unsettled[picture]
+            for picture in MARK.findall(text)
+            if picture in self.unsettled and picture not in self.known
+        }
+        self._page = (used, found)
+        return given
+
+    def keep(self) -> None:
+        """Count the page last read as given."""
+        self.figurines |= self._page[0]
+        self.kept_open |= self._page[1]
 
 
 class _Reading:
@@ -169,6 +255,7 @@ def _text_result(
     next_page: int | None,
     reading: _Reading | None,
     textless: list[int],
+    shown: "_Shown",
 ) -> dict[str, Any]:
     result: dict[str, Any] = {"pages": pages, "next_page": next_page}
     given = {page["page"] for page in pages}
@@ -179,6 +266,10 @@ def _text_result(
         )
     if reading is not None:
         result["ocr"] = reading.name()
+    if shown.figurines:
+        result["figurines"] = shown.figurines
+    if shown.kept_open:
+        result["figurines_unsettled"] = shown.kept_open
     return result
 
 
@@ -189,31 +280,121 @@ def _listed(numbers: list[int]) -> str:
     return f"pages {', '.join(map(str, numbers[:-1]))} and {numbers[-1]}"
 
 
-def doc_search(path: str, query: str) -> dict[str, Any]:
+def promotes(before: str) -> bool:
+    """Whether a picture after the text before is the piece of a promotion, which no square that
+    follows it belongs to: the text ends with "=" or a square."""
+    return bool(_PROMOTING.search(before))
+
+
+def letter_pictures(text: str, known: dict[str, str], applied: dict[str, str] | None = None) -> str:
+    """The text with each picture whose piece is known, by its id, written as the piece's letter,
+    joined to the square or the capture that follows it on its line, as a move, and otherwise
+    standing alone, as the piece of a promotion does. A picture whose piece is not known stays as
+    it is. The pictures changed are added to applied, with their letters."""
+
+    def letter(found: re.Match[str]) -> str:
+        piece = known.get(found[1])
+        if piece is None:
+            return found[0]
+        if applied is not None:
+            applied[found[1]] = piece
+        blanks = found[2] if promotes(text[max(0, found.start() - 2) : found.start()]) else ""
+        return piece + (blanks or "")
+
+    return _BEFORE_SQUARE.sub(letter, text) if known else text
+
+
+def joins_next_line(before: str, after: str, known: dict[str, str]) -> bool:
+    """Whether a move is split over two lines: the line before ends with a picture whose piece is
+    known, and the line after begins with a square or a capture."""
+    ending = ENDING.search(before)
+    return bool(
+        ending
+        and ending[1] in known
+        and not promotes(before[: ending.start()])
+        and BEGINNING.match(after)
+    )
+
+
+def joined_lines(
+    lines: list[str], begun: Collection[int], known: dict[str, str], across: bool
+) -> list[list[int]]:
+    """The indexes of the lines in groups, each group the lines of one text: a line joins the one
+    before it where joins_next_line says so, unless it begins a paragraph, as the lines in begun
+    do. A PDF marks no paragraphs, so across is false for it and no line joins another: a letter
+    left above a square does no harm, and a move made across two paragraphs would."""
+    groups: list[list[int]] = []
+    for index, line in enumerate(lines):
+        if (
+            groups
+            and across
+            and index not in begun
+            and joins_next_line(lines[index - 1], line, known)
+        ):
+            groups[-1].append(index)
+        else:
+            groups.append([index])
+    return groups
+
+
+def doc_search(path: str, query: str, known: dict[str, str] | None = None) -> dict[str, Any]:
     """Find text in every page, ignoring case.
 
     Returns hits in page order, each with its page, its section (the table-of-contents entries
     it falls under, outermost first), its box on the page as [x0, y0, x1, y1] in points, and the
-    line of text that holds it.
+    line of text that holds it. A line that holds a picture whose piece is known is given, and
+    searched, as doc_text shows it, the picture as its letter, so that "Nf3" finds the knight's
+    move. Such a line is a hit once for each time it says the query, with the box of the whole
+    line where the text layer does not find it.
     """
     if not query.strip():
         raise ValueError("the query is empty")
     with pymupdf.open(path) as doc:
         toc = doc.get_toc()
         hits = []
+        epub = Path(path).suffix.lower() == ".epub"
+
+        def starts() -> dict[int, frozenset[int]]:
+            from pgnify.paragraphs import paragraph_starts
+
+            return paragraph_starts(path) if epub else {}
+
         for page in doc:
             boxes = page.search_for(query)
             lines = boxed_lines(page) if boxes else []
+            rects, groups = (
+                _lettered_page(page, page.number + 1, query, known, epub, starts)
+                if known and page.get_image_info()
+                else ([], [])
+            )
+            # The hits of the text layer, in its order, each with the line of the page it is in; a
+            # line that says the query more often, once its letters are written, has the hits it
+            # makes put in its place.
+            found = []
             for box in boxes:
                 middle = (box.tl + box.br) / 2
-                hits.append(
-                    {
-                        "page": page.number + 1,
-                        "section": _section(toc, page.number + 1),
-                        "box": [round(value, 1) for value in box],
-                        "line": next((text for rect, text in lines if middle in rect), ""),
-                    }
-                )
+                where = next((i for i, rect in enumerate(rects) if middle in rect), None)
+                lettered = next((t for first, r, t in groups if middle in r), None)
+                line = lettered or next((text for rect, text in lines if middle in rect), "")
+                found.append((where, box, line))
+            for first, rect, text in groups:
+                held = sum((box.tl + box.br) / 2 in rect for _, box, _ in found)
+                extra = text.lower().count(query.lower()) - held
+                found += [(first, rect, text)] * max(0, extra)
+            before = 0
+            for index, (where, box, line) in enumerate(found):
+                before = before if where is None else where
+                found[index] = (before, box, line)
+            found.sort(key=lambda hit: hit[0])
+            hits += [
+                {
+                    "page": page.number + 1,
+                    "section": _section(toc, page.number + 1),
+                    "box": [round(value, 1) for value in box],
+                    "line": line,
+                }
+                for _, box, line in found
+            ]
         return {"hits": hits}
 
 
@@ -292,7 +473,59 @@ def page_text(page: pymupdf.Page) -> str:
     """The page's text in reading order, with each picture marked where it sits, by its number on
     the page and a digest of its bytes, the same wherever the same picture appears. A picture
     inside a line of text, as a piece printed in a move is, is marked inside the line."""
-    parts: list[str] = []
+    return "".join(text + "\n" for _, text in merged_lines(page))
+
+
+def _lettered_page(
+    page: pymupdf.Page,
+    number: int,
+    query: str,
+    known: dict[str, str],
+    epub: bool,
+    starts: Callable[[], dict[int, frozenset[int]]],
+) -> tuple[list[pymupdf.Rect], list[tuple[int, pymupdf.Rect, str]]]:
+    """The boxes of the page's lines, and its lines that hold a picture whose piece is known, as
+    _lettered_lines gives them, if one says the query; else nothing. Laying a page out is not cheap,
+    nor is finding an EPUB's paragraphs, so two cheaper tests come first. The page's text, without
+    blanks and the pieces' letters, must say the query. And some line must say it with every line
+    joined that could be, which says it at least as often as the real lines do. Only then are the
+    paragraphs found and the lines made."""
+    if _without_letters(query) not in _without_letters(page.get_text("text")):
+        return [], []
+    groups = _lettered_lines(page, known, frozenset(), epub)[1]
+    if not any(query.lower() in text.lower() for _, _, text in groups):
+        return [], []
+    return _lettered_lines(page, known, starts().get(number, frozenset()), epub)
+
+
+def _without_letters(text: str) -> str:
+    """The text in lower case, without blanks or the letters of the pieces: what a line says
+    whether or not its figurines are written as letters."""
+    return "".join(char for char in text.lower() if not char.isspace() and char not in "kqrbn")
+
+
+def _lettered_lines(
+    page: pymupdf.Page, known: dict[str, str], begun: frozenset[int], across: bool
+) -> tuple[list[pymupdf.Rect], list[tuple[int, pymupdf.Rect, str]]]:
+    """The boxes of the page's lines, and the lines, as doc_text shows them with the known
+    pictures as letters, that hold one: each with the number of its first line and its box."""
+    lines = merged_lines(page)
+    shown = []
+    for group in joined_lines([text for _, text in lines], begun, known, across):
+        raw = " ".join(lines[index][1] for index in group)
+        lettered = letter_pictures(raw, known)
+        if lettered != raw:
+            box = lines[group[0]][0]
+            for index in group[1:]:
+                box = box | lines[index][0]
+            shown.append((group[0], box, lettered))
+    return [rect for rect, _ in lines], shown
+
+
+def merged_lines(page: pymupdf.Page) -> list[tuple[pymupdf.Rect, str]]:
+    """The lines of page_text, each with its box in points: a picture is joined to the line it
+    continues, and its box is part of the line's."""
+    lines: list[tuple[pymupdf.Rect, str]] = []
     pictures, last, after_picture = 0, None, False
     for block in page.get_text("dict")["blocks"]:
         if block["type"] == 1:
@@ -303,10 +536,12 @@ def page_text(page: pymupdf.Page) -> str:
             items = [(line["bbox"], _line_text(line), False) for line in block["lines"]]
         for box, text, picture in items:
             if last is not None and (picture or after_picture) and _continues(last, box):
-                parts[-1] = parts[-1].removesuffix("\n")
-            parts.append(text + "\n")
+                before, joined = lines[-1]
+                lines[-1] = (before | pymupdf.Rect(box), joined + text)
+            else:
+                lines.append((pymupdf.Rect(box), text))
             last, after_picture = box, picture
-    return "".join(parts)
+    return lines
 
 
 def lines_of(doc: pymupdf.Document, number: int) -> list[str]:
@@ -316,14 +551,6 @@ def lines_of(doc: pymupdf.Document, number: int) -> list[str]:
 
 def _lines(text: str) -> list[str]:
     return text.removesuffix("\n").split("\n") if text else []
-
-
-def _given(text: str, starts: frozenset[int]) -> str:
-    """A page's text as doc_text gives it: an empty line before each line, counted from 0, that
-    starts begins."""
-    return "".join(
-        ("\n" if index in starts else "") + line + "\n" for index, line in enumerate(_lines(text))
-    )
 
 
 def _line_text(line: dict[str, Any]) -> str:

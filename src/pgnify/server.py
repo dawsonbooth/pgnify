@@ -139,15 +139,45 @@ def build_server(books: Path | None, out: Path | None, state: Path | None = None
         first_page: int,
         last_page: int | None = None,
         ocr: bool = False,
+        pieces: dict[str, str | None] | None = None,
         book: book_type = None,
         *,
         readable: read_type,
     ) -> dict[str, Any]:
         def extract(b: Book) -> dict[str, Any]:
             images = str(outputs.book_folder(b).images)
-            return doc_tools.doc_text(str(b.path), first_page, last_page, ocr=ocr, out_dir=images)
+            figurines = str(calls.figurines(b))
+            given, characters, withdrawn = copies.split_pieces(pieces)
+            if characters:
+                raise ValueError(
+                    "pieces: doc_text takes the ids of pictures; characters are for build_pgn's "
+                    f"pieces ({', '.join(map(repr, characters))})"
+                )
+            recorded = chess_tools.saved_figurines(figurines)
+            chess_tools.check_given(recorded, given, withdrawn=withdrawn)
+            known, unsettled = chess_tools.figurine_readings(recorded, withdrawn=withdrawn)
+            known |= given
+            unsettled = {
+                picture: read for picture, read in unsettled.items() if picture not in given
+            }
+            result = doc_tools.doc_text(
+                str(b.path),
+                first_page,
+                last_page,
+                ocr=ocr,
+                out_dir=images,
+                known=known,
+                unsettled=unsettled,
+            )
+            copies.keep_pieces(result, figurines, given, withdrawn)
+            return result
 
-        arguments = {"first_page": first_page, "last_page": last_page, "ocr": ocr}
+        arguments = {
+            "first_page": first_page,
+            "last_page": last_page,
+            "ocr": ocr,
+            **({"pieces": pieces} if pieces else {}),
+        }
         return calls.run("doc_text", arguments, book, extract, readable=readable)
 
     def doc_search(query: str, book: book_type = None, *, readable: read_type) -> dict[str, Any]:
@@ -155,7 +185,9 @@ def build_server(books: Path | None, out: Path | None, state: Path | None = None
             "doc_search",
             {"query": query},
             book,
-            lambda b: doc_tools.doc_search(str(b.path), query),
+            lambda b: doc_tools.doc_search(
+                str(b.path), query, chess_tools.read_figurines(calls.figurines(b))
+            ),
             readable=readable,
         )
 
@@ -257,7 +289,7 @@ def build_server(books: Path | None, out: Path | None, state: Path | None = None
         name: str | None = None,
         after: str | None = None,
         book: book_type = None,
-        pieces: dict[str, str] | None = None,
+        pieces: dict[str, str | None] | None = None,
         *,
         readable: read_type,
     ) -> dict[str, Any]:

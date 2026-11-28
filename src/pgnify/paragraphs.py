@@ -15,7 +15,7 @@ from posixpath import dirname, join, normpath
 
 import pymupdf
 
-from pgnify.doc_tools import _lines, page_text
+from pgnify.doc_tools import MARK, _lines, page_text
 
 # Elements a browser lays out as blocks, each from a new line, by default.
 BLOCKS = frozenset(
@@ -26,7 +26,6 @@ BLOCKS = frozenset(
     }
 )
 HIDDEN = frozenset({"head", "script", "style", "title"})
-PICTURE = re.compile(r"\[picture \d+: [0-9a-f]{6}\]")
 SPACE = re.compile(r"\s+")
 # How far ahead in the spine's text a line is looked for, in characters: a short line only near
 # where the line before it ended, so that the same few characters later on are not taken for it.
@@ -68,7 +67,7 @@ def _starts(path: str, _mtime: int, _size: int) -> dict[int, frozenset[int]]:
 def _find(text: str, line: str, position: int) -> tuple[int, int] | None:
     """Where the line's text, white space aside, is found in the spine's text from position on,
     as its start and end, or None."""
-    plain = PICTURE.sub("", line)
+    plain = MARK.sub("", line)
     first, _, rest = plain.strip().partition(" ")
     for tried in [plain] + ([rest] if rest and len(first) <= MARKER else []):
         chars = SPACE.sub("", tried.replace("­", ""))

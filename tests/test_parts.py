@@ -11,7 +11,7 @@ from support import BLACK_FORK, move_specs, write_text_epub
 
 from pgnify import chess_tools, copies
 from pgnify.chess_tools import build_pgn, read_games, write_pgn
-from pgnify.doc_tools import lines_of
+from pgnify.doc_tools import doc_text, lines_of
 
 PASSAGES = (
     "<p>White opens with the king pawn and Black copies it.</p>"
@@ -761,11 +761,9 @@ def test_a_part_keeps_a_saved_move_when_another_game_has_since_read_its_picture_
     )
     games.build({"moves": [{"san": "e4"}, {"san": "e5"}, {"san": picture}]})
     assert "2. Nf3" in games.pgn()
-    # Game h is built again, reading aaaaaa as the queen.
-    games.build(
-        {"moves": [{"san": "e4"}, {"san": "e5"}, {"san": picture}]}, "h", pieces={"aaaaaa": "Q"}
-    )
-    assert "2. Qf3" in games.pgn("h")
+    # The record as it stands once game h reads aaaaaa as the queen: no piece given can make it so.
+    record = json.loads(games.figurines.read_text(encoding="utf-8"))
+    games.figurines.write_text(json.dumps({**record, "h": {"aaaaaa": "Q"}}), encoding="utf-8")
     # A part of g that adds only Black's reply leaves the saved Nf3 as it was.
     result = games.build({"moves": [{"san": "Nc6"}]}, after="2w")
     assert result["ok"] is True, result["errors"]
@@ -811,9 +809,8 @@ def test_a_part_may_give_a_saved_pictures_move_as_a_letter_while_a_comment_still
     result = games.build({"moves": [{"san": "e5"}, {"san": "Nc3"}, {"san": "Nc6"}]}, after="1w")
     assert result["ok"] is True, result["errors"]
     assert "2. Nc3 { The N comes out. } 2... Nc6" in " ".join(games.pgn().split())
-    # The game still reads the picture, as its record and the next part show.
+    # The game still reads the picture, as the next part shows.
     assert result["pictures"] == {"aaaaaa": "N"}
-    assert chess_tools.read_figurines(str(games.figurines)) == {"aaaaaa": "N"}
     result = games.build({"moves": [{"san": "Bc4"}]}, after="2b")
     assert result["ok"] is True, result["errors"]
     assert "2... Nc6 3. Bc4" in " ".join(games.pgn().split())
@@ -938,11 +935,9 @@ def _half_writes(monkeypatch: pytest.MonkeyPatch, prefix: str) -> None:
 
 
 def _with_a_picture(games: Games) -> None:
-    """Save game g with a picture it reads as a knight, so that its save writes the figurines
+    """Save game g with a picture its moves read as a knight, so that its save writes the figurines
     record too."""
-    first = games.build(
-        {"moves": [{"san": "e4"}, {"san": "e5"}, {"san": "[aaaaaa]c3"}]}, pieces={"aaaaaa": "N"}
-    )
+    first = games.build({"moves": [{"san": "e4"}, {"san": "e5"}, {"san": "[aaaaaa]c3"}]})
     assert first["ok"] is True, first["errors"]
 
 
@@ -1014,3 +1009,138 @@ def test_a_save_whose_rollback_cannot_write_says_which_file_it_could_not_put_bac
     assert (games.store / "g.spec.json").read_bytes() == record
     _refused(games, {"moves": [{"san": "Nf3"}]}, "has changed since it was saved", after="1b")
     assert games.build({"moves": [{"san": "e4"}, {"san": "e5"}]})["ok"] is True
+
+
+def test_a_part_after_a_copy_quoted_before_its_figurine_was_known_resolves_it_again(
+    inline_picture: Path, tmp_path: Path
+) -> None:
+    (identifier,) = re.findall(
+        r"\[picture 1: ([0-9a-f]{6})\]", doc_text(str(inline_picture), 1)["pages"][0]["text"]
+    )
+    games = Games(tmp_path, inline_picture)
+    first = games.build(
+        {
+            "moves": [
+                {"san": "e4"},
+                {"san": "e5"},
+                {"san": f"[{identifier}]c3", "comment": [{"page": 1, "from": "2", "to": "c3"}]},
+            ]
+        }
+    )
+    assert first["ok"] is True, first["errors"]
+    # The piece is known now, and the saved quote still resolves.
+    result = games.build({"moves": [{"san": "Nc6"}]}, after="2w")
+    assert result["ok"] is True, result["errors"]
+    assert "2. Nc3 { 2 Nc3 } 2... Nc6" in " ".join(games.pgn().split())
+
+
+def test_a_part_may_withdraw_a_piece_and_the_next_part_still_builds(
+    inline_picture: Path, tmp_path: Path
+) -> None:
+    (identifier,) = re.findall(
+        r"\[picture 1: ([0-9a-f]{6})\]", doc_text(str(inline_picture), 1)["pages"][0]["text"]
+    )
+    games = Games(tmp_path, inline_picture)
+    moves = [{"san": "e4"}, {"san": "e5"}, {"san": f"[{identifier}]c3"}]
+    first = games.build({"moves": moves}, pieces={identifier: "N"})
+    assert first["ok"] is True, first["errors"]
+    # Only a knight can play it, so the moves settle it too, and the game reads it as a knight.
+    assert json.loads(games.figurines.read_text()) == {
+        "@given": {identifier: "N"},
+        "g": {identifier: "N"},
+    }
+    # The part withdraws the piece the model gave; the saved move stays as it was.
+    second = games.build({"moves": [{"san": "Nc6"}]}, after="2w", pieces={identifier: None})
+    assert second["ok"] is True, second["errors"]
+    assert json.loads(games.figurines.read_text()) == {"@given": {}, "g": {identifier: "N"}}
+    assert json.loads((games.store / "g.spec.json").read_text())["pieces"] == {}
+    third = games.build({"moves": [{"san": "Bc4"}]}, after="2b")
+    assert third["ok"] is True, third["errors"]
+    assert "2. Nc3 Nc6 3. Bc4" in " ".join(games.pgn().split())
+
+
+def test_a_part_that_gives_a_saved_move_in_letters_keeps_its_picture_and_the_games_reading(
+    tmp_path: Path,
+) -> None:
+    games = Games(tmp_path)
+    picture = "[aaaaaa]c3"
+    first = games.build({"moves": [{"san": "e4"}, {"san": "e5"}, {"san": picture}]})
+    assert first["ok"] is True and first["pictures"] == {"aaaaaa": "N"}
+    # The part gives the saved move in letters, as doc_text shows it, and goes on.
+    second = games.build({"moves": [{"san": "Nc3"}, {"san": "Nc6"}]}, after="1b")
+    assert second["ok"] is True, second["errors"]
+    spec = json.loads((games.store / "g.spec.json").read_text())["spec"]
+    assert spec["moves"][2]["san"] == picture
+    assert json.loads(games.figurines.read_text())["g"] == {"aaaaaa": "N"}
+    # A whole rebuild typed in letters leaves the game's reading as it was built.
+    third = games.build({"moves": [{"san": san} for san in ("e4", "e5", "Nc3", "Nc6")]})
+    assert third["ok"] is True, third["errors"]
+    assert json.loads(games.figurines.read_text())["g"] == {"aaaaaa": "N"}
+    # So another game cannot read the picture otherwise unopposed.
+    other = games.build({"moves": [{"san": "e4"}, {"san": "e5"}, {"san": "[aaaaaa]h5"}]}, name="h")
+    assert other["ok"] is False
+    assert "read as N by the moves of 'g'" in other["errors"][0]["message"]
+    # A game's reading changes when it is built again with the picture in its moves.
+    again = games.build(
+        {
+            "moves": [
+                {"san": "e4"},
+                {"san": "e5"},
+                {"san": "Bc4"},
+                {"san": "Nc6"},
+                {"san": "[aaaaaa]h5"},
+            ]
+        }
+    )
+    assert again["ok"] is True and again["pictures"] == {"aaaaaa": "Q"}
+    assert json.loads(games.figurines.read_text())["g"] == {"aaaaaa": "Q"}
+
+
+def test_a_piece_changed_after_a_game_was_built_with_it_names_the_game(tmp_path: Path) -> None:
+    games = Games(tmp_path)
+    figurines = str(games.figurines)
+    chess_tools.record_pieces(figurines, {"aaaaaa": "B"})
+    spec = {"moves": [{"san": "e4"}, {"san": "e5"}, {"san": "[aaaaaa]e2"}]}
+    # Both a bishop and a queen can play it: the game is built with the piece given.
+    assert games.build(spec)["pictures"] == {"aaaaaa": "B"}
+    assert (
+        "g" not in json.loads(games.figurines.read_text())
+        or not json.loads(games.figurines.read_text())["g"]
+    )
+    for corrected in ({"aaaaaa": "Q"}, {"aaaaaa": None}):
+        with pytest.raises(ValueError, match=r"game 'g' was built with it as B"):
+            chess_tools.check_given(
+                chess_tools.saved_figurines(figurines),
+                {k: v for k, v in corrected.items() if v},
+                withdrawn=[k for k, v in corrected.items() if v is None],
+            )
+    # Building that game again with the new piece is allowed, and then the piece may change.
+    assert games.build(spec, pieces={"aaaaaa": "Q"})["pictures"] == {"aaaaaa": "Q"}
+
+
+@pytest.mark.parametrize("pieces", [{"aaaaaa": "B"}, {"aaaaaa": None}])
+def test_a_wrong_reading_is_cleared_by_building_the_game_again_with_a_piece_for_the_picture(
+    tmp_path: Path, pieces: dict[str, str | None]
+) -> None:
+    games = Games(tmp_path)
+    # A mistyped move that only a knight plays: the game reads the picture as a knight.
+    first = games.build({"moves": [{"san": "e4"}, {"san": "e5"}, {"san": "[aaaaaa]c3"}]})
+    assert first["ok"] is True
+    assert json.loads(games.figurines.read_text()) == {"g": {"aaaaaa": "N"}}
+    # Built again in letters, as the book prints it, without the picture: the reading stays.
+    letters: dict[str, Any] = {"moves": [{"san": san} for san in ("e4", "e5", "Bc4")]}
+    assert games.build(letters)["ok"] is True
+    assert json.loads(games.figurines.read_text()) == {"g": {"aaaaaa": "N"}}
+    with pytest.raises(ValueError, match=r"the moves of game 'g' read it as N"):
+        chess_tools.check_given(chess_tools.saved_figurines(str(games.figurines)), {"aaaaaa": "B"})
+    # Built again with a piece for the picture, or without the piece given for it, it is cleared.
+    again = games.build(letters, pieces=pieces)
+    assert again["ok"] is True, again["errors"]
+    assert json.loads(games.figurines.read_text()) == {"g": {}}
+    chess_tools.check_given(chess_tools.saved_figurines(str(games.figurines)), {"aaaaaa": "B"})
+    other = games.build(
+        {"moves": [{"san": "e4"}, {"san": "e5"}, {"san": "[aaaaaa]c4"}]},
+        name="h",
+        pieces={"aaaaaa": "B"},
+    )
+    assert other["ok"] is True, other["errors"]

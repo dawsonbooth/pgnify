@@ -9,7 +9,7 @@ import io
 import itertools
 import json
 import re
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterator, Mapping
 from pathlib import Path
 from typing import Any, Required, TypedDict
 
@@ -18,6 +18,7 @@ import chess.pgn
 import chess.svg
 import pymupdf
 
+from pgnify import doc_tools
 from pgnify.outputs import locked, replace_json, replace_text
 
 _MOVE_NUMBER = re.compile(r"^\d+(\.*)$")
@@ -33,14 +34,22 @@ _RESULTS_TEXT = "1-0, 0-1, 1/2-1/2 or *"
 _NAG = re.compile(r"^(\$\d+|[!?]{1,2})$")
 _TOKEN = re.compile(r"[{}();]|[^\s{}();]+")
 _GAME_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,39}")
+# Where the figurines' file keeps the pieces the model gave; no game can have this name.
+_GIVEN = "@given"
+# Where it keeps, for each game, the pieces it was built with for pictures its moves allow more
+# than one for: no game can have this name either.
+_BUILT = "@built"
+_BOOK_KEYS = (_GIVEN, _BUILT)
 # A path in a game, as errors name it: "12b", "3w/v1/3b".
 _GAME_PATH = re.compile(r"\d+[wb](?:/v\d+/\d+[wb])*")
 # A figurine as the model gives it: by its picture's id, [0ebed3], or as doc_text prints it,
 # [picture 3: 0ebed3].
-_PICTURE = re.compile(r"\[(?:picture \d+: )?([0-9a-f]{6})\]")
-# A figurine separated from the rest of its move by whitespace, as doc_text lays out
-# "2 [0ebed3] c3".
-_SPACED = re.compile(r"(?<![^\s.(])(\[[0-9a-f]{6}\])\s+(?=x?[a-h]?[1-8]?x?[a-h][1-8])")
+_PICTURE = re.compile(rf"\[(?:picture \d+: )?({doc_tools.PICTURE_ID})\]")
+# A figurine separated from the rest of its move by blanks, as doc_text lays out "2 [0ebed3] c3",
+# the move that doc_text writes as a letter joined to its square. In a move the blanks may include a
+# line break; in a comment, whose lines are joined where the book sets them, they do not.
+_SPACED_IN_A_MOVE = re.compile(rf"(\[{doc_tools.PICTURE_ID}\])(\s*)(?={doc_tools.SQUARE})")
+_SPACED_IN_A_COMMENT = re.compile(rf"(\[{doc_tools.PICTURE_ID}\])([ \t]*)(?={doc_tools.SQUARE})")
 _PIECES = "KQRBN"
 _FEN_FIELDS = (
     "placement",
@@ -176,42 +185,184 @@ def _side(board: chess.Board) -> str:
     return "w" if board.turn == chess.WHITE else "b"
 
 
-def read_figurines(figurines: str | None, besides: str | None = None) -> dict[str, str]:
-    """The piece each figurine was read as in the saved games, from the file figurines, leaving
-    out the game named besides and any figurine two games read as different pieces."""
+def read_figurines(
+    figurines: str | None, besides: str | None = None, withdrawn: Collection[str] = ()
+) -> dict[str, str]:
+    """The piece each figurine is known as in the file figurines: see figurine_readings."""
+    return figurine_readings(saved_figurines(figurines), besides, withdrawn)[0]
+
+
+def saved_figurines(figurines: str | None) -> dict[str, Any]:
+    """The file figurines whole: the pieces each saved game read its pictures as, by the game's
+    name, those the model gave, under _GIVEN, and those each game was built with, under _BUILT."""
     if not (figurines and Path(figurines).exists()):
         return {}
-    read: dict[str, set[str]] = {}
     # Under the file's lock, as on Windows a file cannot be replaced while another process reads
     # it.
     with locked(Path(figurines).with_name("lock")):
-        saved = json.loads(Path(figurines).read_text(encoding="utf-8"))
+        return json.loads(Path(figurines).read_text(encoding="utf-8"))
+
+
+def figurine_readings(
+    saved: dict[str, Any], besides: str | None = None, withdrawn: Collection[str] = ()
+) -> tuple[dict[str, str], dict[str, dict[str, list[str]]]]:
+    """The pieces known for a book's pictures from its figurines file, as saved_figurines gave it,
+    and the pictures left open. A picture is known as the piece the model gave for it, unless it is
+    in withdrawn, else as the piece every saved game read it as, leaving out the game named
+    besides. It is open when the games read it as different pieces and the model gave none; each
+    such picture is returned with the games behind each reading, {picture: {piece: [games]}}. A
+    build also takes the pieces it is given, and the reading of the game it adds to, over these."""
+    given = given_pieces(saved, withdrawn)
+    read = game_readings(saved, besides)
+    known = {picture: next(iter(pieces)) for picture, pieces in read.items() if len(pieces) == 1}
+    unsettled = {
+        picture: pieces
+        for picture, pieces in read.items()
+        if len(pieces) > 1 and picture not in given
+    }
+    return known | given, unsettled
+
+
+def given_pieces(saved: dict[str, Any], withdrawn: Collection[str] = ()) -> dict[str, str]:
+    """The pieces the model gave for pictures, except those in withdrawn."""
+    return {
+        picture: piece
+        for picture, piece in saved.get(_GIVEN, {}).items()
+        if picture not in withdrawn
+    }
+
+
+def game_readings(
+    saved: dict[str, Any], besides: str | None = None
+) -> dict[str, dict[str, list[str]]]:
+    """The pieces the saved games read each picture as, and which games, leaving out the game
+    named besides: {picture: {piece: [games]}}."""
+    read: dict[str, dict[str, list[str]]] = {}
     for name, pieces in saved.items():
-        if name == besides:
-            continue
-        for picture, piece in pieces.items():
-            read.setdefault(picture, set()).add(piece)
-    return {picture: next(iter(pieces)) for picture, pieces in read.items() if len(pieces) == 1}
+        if name != besides and name not in _BOOK_KEYS:
+            for picture, piece in pieces.items():
+                read.setdefault(picture, {}).setdefault(piece, []).append(name)
+    return read
 
 
-def _record_figurines(figurines: str, name: str, pieces: dict[str, str]) -> None:
-    """Record the piece each figurine was read as in the game saved as name, replacing what that
-    game read before."""
+def _built_with(saved: dict[str, Any], besides: str | None) -> dict[str, dict[str, list[str]]]:
+    """The pieces the saved games were built with, for pictures their moves allow more than one
+    piece for, and which games, leaving out the game named besides: {picture: {piece: [games]}}."""
+    built: dict[str, dict[str, list[str]]] = {}
+    for name, pieces in saved.get(_BUILT, {}).items():
+        if name != besides:
+            for picture, piece in pieces.items():
+                built.setdefault(picture, {}).setdefault(piece, []).append(name)
+    return built
+
+
+def check_given(
+    saved: dict[str, Any],
+    given: dict[str, str],
+    besides: str | None = None,
+    withdrawn: Collection[str] = (),
+) -> None:
+    """ValueError if a piece given for a picture is not the piece the moves of saved games read it
+    as, or a piece given or withdrawn is not the piece a game was built with, naming the games, but
+    leaving out the game named besides, which a build replaces."""
+    said = []
+    read, built = game_readings(saved, besides), _built_with(saved, besides)
+    for picture, piece in given.items():
+        for reading, names in read.get(picture, {}).items():
+            if reading != piece:
+                said.append(
+                    f"pieces gives the picture {picture} as {piece}, but the moves of "
+                    f"{_named_games(names)} read it as {reading}: give {reading}, or build "
+                    f"{'that game' if len(names) == 1 else 'those games'} again"
+                )
+        for was, names in built.get(picture, {}).items():
+            if was != piece:
+                said.append(
+                    f"pieces gives the picture {picture} as {piece}, but {_named_games(names)} "
+                    f"{'was' if len(names) == 1 else 'were'} built with it as {was}: build "
+                    f"{'that game' if len(names) == 1 else 'those games'} again"
+                )
+    for picture in withdrawn:
+        for was, names in built.get(picture, {}).items():
+            said.append(
+                f"pieces withdraws the picture {picture}, but {_named_games(names)} "
+                f"{'was' if len(names) == 1 else 'were'} built with it as {was}: build "
+                f"{'that game' if len(names) == 1 else 'those games'} again"
+            )
+    if said:
+        raise ValueError("; ".join(said))
+
+
+def _named_games(names: list[str]) -> str:
+    return f"game {names[0]!r}" if len(names) == 1 else f"games {', '.join(map(repr, names))}"
+
+
+def record_pieces(
+    figurines: str,
+    given: dict[str, str],
+    withdrawn: Collection[str] = (),
+    besides: str | None = None,
+) -> None:
+    """Record the pieces the model gave for pictures, over those it gave before, and withdraw those
+    in withdrawn. ValueError if one is not the piece the moves of a saved game read, as
+    check_given says: the check and the record are made under one lock, so that no game saved in
+    between can contradict it."""
     file = Path(figurines)
     file.parent.mkdir(parents=True, exist_ok=True)
     # Under the file's lock, so that two sessions on one book lose none of each other's readings.
     with locked(file.with_name("lock")):
         games = json.loads(file.read_text(encoding="utf-8")) if file.exists() else {}
-        if not pieces and name not in games:
+        check_given(games, given, besides, withdrawn)
+        before = games.get(_GIVEN, {})
+        kept = {
+            picture: piece for picture, piece in before.items() if picture not in withdrawn
+        } | given
+        if kept != before:
+            replace_json(file, {**games, _GIVEN: kept})
+
+
+def _record_figurines(
+    figurines: str,
+    name: str,
+    read: dict[str, str],
+    used: Collection[str] = (),
+    built_with: dict[str, str] | None = None,
+) -> None:
+    """Record the piece each figurine was read as in the game saved as name, and the pieces it was
+    built with. A game's reading of a picture its moves no longer use stays, as it was built; the
+    pictures in used, those its moves use, are read as read says, or not at all."""
+    file = Path(figurines)
+    file.parent.mkdir(parents=True, exist_ok=True)
+    # Under the file's lock, so that two sessions on one book lose none of each other's readings.
+    with locked(file.with_name("lock")):
+        games = json.loads(file.read_text(encoding="utf-8")) if file.exists() else {}
+        built = games.get(_BUILT, {})
+        built_with = built_with or {}
+        if not read and not built_with and name not in games and name not in built:
             return
-        games[name] = pieces
+        before = games.get(name, {})
+        games[name] = {p: piece for p, piece in before.items() if p not in used} | read
+        if built_with:
+            built[name] = built_with
+        else:
+            built.pop(name, None)
+        if built:
+            games[_BUILT] = built
+        else:
+            games.pop(_BUILT, None)
         replace_json(file, games)
 
 
-def _given_pictures(text: str) -> str:
+def _given_pictures(text: str, comment: bool = False) -> str:
     """The text with each picture marked as [id], and one that begins a move joined to the rest
-    of the move."""
-    return _SPACED.sub(r"\1", _PICTURE.sub(r"[\1]", text))
+    of the move, but not the piece of a promotion, "e8=[id]", to a square after it."""
+
+    def joined(found: re.Match[str]) -> str:
+        promotion = doc_tools.promotes(found.string[max(0, found.start() - 2) : found.start()])
+        return found[1] + (found[2] if promotion else "")
+
+    spaced = _SPACED_IN_A_COMMENT if comment else _SPACED_IN_A_MOVE
+    return spaced.sub(joined, _PICTURE.sub(r"[\1]", text))
 
 
 def _pictured(text: str, pieces: dict[str, str]) -> str:
@@ -334,7 +485,9 @@ class _Reading:
 
     def text(self, comment: str) -> str:
         """The comment with each picture that was read written as its piece's letter."""
-        return _pictured(_given_pictures(comment), self.pieces)
+        return _pictured(_given_pictures(comment, comment=True), self.pieces).replace(
+            doc_tools.LINE, " "
+        )
 
     def unread(self, comment: str) -> str | None:
         """Why the comment's pictures are not all read, or None when they are."""
@@ -506,9 +659,10 @@ def build_pgn(
 
     name, optional: save the game under this name, for write_pgn to write from its names, instead
     of returning its PGN, so that its PGN need not be repeated. Saving under a name again without
-    after replaces the game saved before, and with after adds to it; a game with errors is not
-    saved. A name is up to 40 letters, digits, dots, dashes and underscores, starting with a
-    letter or digit.
+    after replaces the game saved before, and with after adds to it. Build under the name from the
+    first call. A game with errors is not saved, and the outline of a named build shows the game,
+    so building it first without a name only means building it twice. A name is up to 40 letters,
+    digits, dots, dashes and underscores, starting with a letter or digit.
 
     after, optional, with name: the spec is a part of the game saved under name, played from the
     position after one of its moves, so that a game can be built as it is read, a part at a time,
@@ -557,7 +711,7 @@ def build_pgn(
     comments, replaced_comments, each as {path, comment}.
     """
     whole = read_spec(spec)
-    known = read_figurines(figurines, besides=name)
+    known = figurine_readings(saved_figurines(figurines), besides=name)[0]
     replaced: list[tuple[str, Any]] = []
     saved: dict[str, str] = {}
     if after is not None:
@@ -569,12 +723,13 @@ def build_pgn(
     if name is None:
         return built
     assert store is not None, "a game saved by name needs a store"
+    given = [] if not built["ok"] else given_pictures(whole, known, built)
     return save_built(
         built,
         name,
         store,
         figurines,
-        {"spec": whole, "pieces": {}},
+        {"spec": whole, "pieces": {}, "given": given},
         replaced_comments(replaced, _typed, known),
     )
 
@@ -586,6 +741,7 @@ def save_built(
     figurines: str | None,
     built_from: dict[str, Any],
     listed: list[dict[str, str]] | None = None,
+    changed: Collection[str] = (),
 ) -> dict[str, Any]:
     """Save a built game under name in the folder store, for write_pgn to write, and say what
     was saved. built_from, the game's spec with its parts merged and its copies unresolved, and
@@ -594,7 +750,12 @@ def save_built(
     were read as are recorded in the file figurines, for calls for other games. The three files
     are written one after another. If one cannot be written, the game's PGN and record are put
     back as they were, and the error's notes name any that could not be. listed, the comments a
-    part replaced, is in the result as replaced_comments if the game is saved."""
+    part replaced, is in the result as replaced_comments if the game is saved. built_from lists, as
+    given, the pictures whose pieces the game's moves do not settle: the readings recorded for the
+    game leave them out, since a piece only the model's pieces decided is no game's reading.
+    changed, the pictures the build gave or withdrew a piece for, lose the game's earlier reading
+    even if its moves no longer use them: building the game again with a piece is how a wrong
+    reading is cleared."""
     _check_name(name)
     file = Path(store) / f"{name}.pgn"
     replaced = built["ok"] and file.exists()
@@ -612,7 +773,10 @@ def save_built(
             # Unsorted: a later build writes the headers in the order the record keeps them.
             replace_json(record_file, record, sort_keys=False)
             if figurines:
-                _record_figurines(figurines, name, built.get("pictures", {}))
+                pictures, given = built.get("pictures", {}), built_from.get("given", [])
+                read = {p: piece for p, piece in pictures.items() if p not in given}
+                built_with = {p: pictures[p] for p in given}
+                _record_figurines(figurines, name, read, {*pictures, *changed}, built_with)
         except BaseException as error:
             # Each file is written whole or not at all, so the figurines' record, written last,
             # is as it was if it fails; the other two are put back, as far as they can be.
@@ -767,7 +931,11 @@ def replaced_comments(
     return [
         {
             "path": path,
-            "comment": _first_words(_pictured(_given_pictures(comments(before, path)), known)),
+            "comment": _first_words(
+                _pictured(_given_pictures(comments(before, path), comment=True), known).replace(
+                    doc_tools.LINE, " "
+                )
+            ),
         }
         for path, before in replaced
     ]
@@ -885,7 +1053,7 @@ def _merge_move(
     nags = _nags(part if given else node)
     if nags or "nags" in node or "nags" in part:
         node["nags"] = nags
-    node["san"] = _split_suffix(part["san"])[0]
+    node["san"] = _kept_picture(node["san"], _split_suffix(part["san"])[0], known)
     lines = [line for line in part.get("variations", []) if line]
     if not lines:
         return
@@ -906,6 +1074,16 @@ def _merge_move(
                 break
         else:
             variations.append(line)
+
+
+def _kept_picture(saved: str, san: str, known: dict[str, str]) -> str:
+    """The san a saved move has once the part gives it as san. A move saved with its piece as a
+    picture stays so when the part gives it in letters, with the part's marks: the game's reading
+    of the picture would leave the book with it. Else it is the part's."""
+    picture = _PICTURE.match(saved)
+    if picture and not _PICTURE.search(san) and san.startswith(known.get(picture[1], "\0")):
+        return f"[{picture[1]}]{san[1:]}"
+    return san
 
 
 def _not_continued(
@@ -982,9 +1160,7 @@ def build_game(
         game.headers[name] = value
     moves = spec.get("moves", [])
     if spec.get("start_fen"):
-        main = [_split_suffix(move["san"])[0] for move in moves]
-        board, _ = _start(spec["start_fen"], main, None, known)
-        game.setup(board)
+        game.setup(_start_board(spec, known))
     lines = list(_spec_lines(moves, game.board()))
     readings, reaches = _readings([(game.board(), sans) for sans, _ in lines], known)
     reading = _Reading(readings, lines, reaches)
@@ -1005,6 +1181,37 @@ def build_game(
         "errors": errors,
         **({"pictures": pictures} if pictures else {}),
     }
+
+
+def _start_board(spec: dict[str, Any], known: dict[str, str]) -> chess.Board:
+    """The position a spec's game starts from."""
+    main = [_split_suffix(move["san"])[0] for move in spec.get("moves", [])]
+    return _start(spec["start_fen"], main, None, known)[0]
+
+
+def moves_settle(spec: Any, known: dict[str, str], pictures: Collection[str]) -> dict[str, str]:
+    """The pictures among those given whose piece the spec's moves alone settle, each with its
+    piece: with no piece known for it, only one makes the moves legal, as far as they are. A
+    picture a piece was given for, that the moves allow more than one piece for, is no reading of
+    the game's moves."""
+    spec = read_spec(spec)
+    moves = spec.get("moves", [])
+    start = _start_board(spec, known) if spec.get("start_fen") else chess.Board()
+    lines = list(_spec_lines(moves, start))
+    settled = {}
+    for picture in pictures:
+        without = {other: piece for other, piece in known.items() if other != picture}
+        readings, reaches = _readings([(start, sans) for sans, _ in lines], without)
+        if len(pieces := _Reading(readings, lines, reaches).candidates.get(picture, [])) == 1:
+            settled[picture] = pieces[0]
+    return settled
+
+
+def given_pictures(spec: Any, known: dict[str, str], built: dict[str, Any]) -> list[str]:
+    """The pictures a built game's moves read whose pieces they do not settle alone, which only
+    the pieces known decided: the game's record lists them as given."""
+    pictures = built.get("pictures", {})
+    return sorted(set(pictures) - set(moves_settle(spec, known, pictures)))
 
 
 def _exporter(headers: bool) -> chess.pgn.StringExporter:
