@@ -6,7 +6,7 @@ pgnify is an MCP toolkit for converting chess books into faithful PGN. It is not
 
 - **The model interprets; tools are mechanical.** The model finds the book's structure, decides what is a game, an exercise or a variation, reads notation and prose, and resolves ambiguity. Tools do only what can be checked mechanically: chess legality and PGN with python-chess, document access with PyMuPDF, reading a diagram with a trained recogniser, and exact copying. No tool interprets prose or cleans up notation.
 - **Fidelity to the book.** A conversion keeps the book's chess knowledge, not only its positions: the moves, the variations, all its chess prose word for word, whether or not a position goes with it, and the pairing of each exercise with its solution. It invents nothing, and it marks and reports what stays uncertain.
-- **Minimal.** No tool, option, heuristic or format is added before an evaluation shows the need for it.
+- **Minimal.** A tool, option, heuristic or format goes in when its need is plain, whether a run, a book, the code or the notation shows it; an obvious improvement does not wait for a run. One that might help only in cases no one has seen stays out.
 - **Checks apart from the model's account.** pgnify reports what it can verify separately from what the model says it did, and never calls a conversion complete.
 
 ## The parts
