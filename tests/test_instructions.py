@@ -47,17 +47,27 @@ def test_the_instructions_keep_the_rules_a_scanned_books_validation_showed_were_
     assert rule in instructions.text()
 
 
-# What the model corrects or leaves out is its judgement; what it is unsure of stays as printed.
+# What the tools cannot settle, what the model corrects and what it leaves out are left to its
+# judgement; what it is unsure of stays as printed.
 @pytest.mark.parametrize(
     "rule",
     [
+        "What the tools cannot settle, such as what a scanned page prints, a possible misprint or "
+        "a sign that may have served only the printed page, is yours to judge",
         "Correct a slip of form where you are sure what the book means, whoever made it",
         "Its claims and analysis stay as the author made them",
         "what served only the printed page",
         "Keep as printed whatever you are unsure of",
         "what you corrected, with what the book printed",
     ],
-    ids=["slips-of-form", "claims-as-made", "page-only", "unsure-as-printed", "noted"],
+    ids=[
+        "tools-cannot-settle",
+        "slips-of-form",
+        "claims-as-made",
+        "page-only",
+        "unsure-as-printed",
+        "noted",
+    ],
 )
 def test_the_instructions_leave_corrections_and_omissions_to_judgement(rule: str) -> None:
     assert rule in instructions.text()
@@ -70,10 +80,10 @@ def test_the_instructions_read_a_born_digital_book_from_its_text_and_copy_its_wo
     assert "In an EPUB, copy the book's words into comments with build_pgn" in text
 
 
-def test_the_instructions_offer_building_a_game_a_part_at_a_time() -> None:
+def test_the_instructions_direct_building_a_game_a_part_at_a_time() -> None:
     assert (
-        "You can build a game as you read it, a part at a time, each part from the move where the "
-        "last one ended." in instructions.text()
+        "Build each game as you read it, a part at a time, each part from the move where the last "
+        "one ended, rather than planning the whole game first." in instructions.text()
     )
 
 
