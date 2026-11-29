@@ -32,12 +32,38 @@ RUY = "r1bqkbnr/pppp1ppp/2n5/1B2p3/4P3/5N2/PPPP1PPP/RNBQK2R b KQkq - 3 3"
 FORK = "5k2/p7/1p3qp1/2p3Np/2PnPP1P/8/P2Q1K2/8 w - - 0 2"
 # A placement alone, from which only Black can play Ne2+ Kf1 Nxc1.
 BLACK_FORK = "8/6pk/5b1p/p2p4/1p1n2N1/1P6/P4PPP/2B3K1"
+ROOKS = "r6k/8/8/8/8/8/8/R6K"  # Either rook can go to a4.
+BLACK_ROOK = "6k1/8/8/8/8/8/r7/6K1"  # Only Black has a rook.
+# The causes a refused move number names, written out as the tools give them.
+LEFT_OUT = "a move before it may be left out or given twice"
+VARIATION_WRONG = "the variation may be on the wrong move"
+VARIATION_RULE = (
+    "A variation replaces the move it is given on: its first move is made instead of that move, "
+    "by the same side, and both sides then move in turn."
+)
+START_FEN_WRONG = "start_fen's side to move or its move number may be wrong"
+COUNT_FROM_ONE = "the count began at move 1, because the first move gave no number"
+STARTS_LATER = "the game may start from a later position, which start_fen gives"
+FIRST_STARTS_LATER = (
+    "moves before it may be left out, or the game starts from a later position, which start_fen "
+    "gives"
+)
+SAVED_COUNT = (
+    "the saved game may count its moves from the wrong number, which only a build without after "
+    "can change"
+)
+TELL_APART = "; give the moves the numbers the book prints, which tell these apart"
 ONE_GAME = '[Result "*"]\n\n1. e4 *'
 
 
 def move_specs(*sans: str) -> list[MoveSpec]:
     """A line of moves given by their SAN alone."""
     return [{"san": san} for san in sans]
+
+
+def movetext(pgn: str) -> str:
+    """The movetext of one game's PGN, its whitespace folded to single spaces."""
+    return " ".join(pgn.split("\n\n", 1)[1].split())
 
 
 def png(width: int, height: int, shade: int) -> bytes:

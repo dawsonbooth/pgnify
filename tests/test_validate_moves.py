@@ -90,6 +90,68 @@ def test_validate_moves_refuses_dots_without_a_move_number() -> None:
     assert result["error"]["move"] == "...Ne2+"
 
 
+def test_validate_moves_adds_no_reading_to_a_wrong_number_or_a_result_inside_an_item() -> None:
+    wrong = validate_moves("start", ["1. e4", "2. Kt - K B 3"])
+    assert wrong["error"]["message"] == (
+        "the move number before 'Kt' marks White's move, but Black is to move"
+    )
+    # A result inside an item is a move to refuse, and no later item is taken for its item.
+    result = validate_moves("start", ["e4", "e5 1-0", "Kt - K B 3"])
+    assert (result["error"]["index"], result["error"]["move"]) == (2, "1-0")
+    assert result["error"]["message"] == "invalid san: '1-0'"
+
+
+def test_validate_moves_gives_what_an_item_reads_as_after_the_note_on_a_placement() -> None:
+    # Neither side plays the SAN "Kt"; White's knight on g1 can go to its bishop's third.
+    result = validate_moves("4k3/8/8/8/8/8/8/4K1N1", ["Kt - K B 3"])
+    assert result["error"]["message"] == (
+        "invalid san: 'Kt' (the position was given as a placement alone and neither side to move "
+        "plays this line, so White was assumed); 'Kt - K B 3' reads as descriptive notation, as "
+        'Nf3: give notation "descriptive", or give Nf3'
+    )
+
+
+def test_validate_moves_says_when_a_list_item_reads_as_descriptive_notation() -> None:
+    result = validate_moves("start", ["1. e4", "Kt - K B 3"])
+    error = result["error"]
+    assert (error["index"], error["move"]) == (1, "Kt")
+    assert error["message"] == (
+        "invalid san: 'Kt'; 'Kt - K B 3' reads as descriptive notation, as Nf6: give notation "
+        '"descriptive", or give Nf6'
+    )
+    numbered = validate_moves("start", ["e4", "e5", "2. Kt - K B 3"])
+    assert (numbered["error"]["index"], numbered["error"]["move"]) == (2, "Kt")
+    assert numbered["error"]["message"] == (
+        "invalid san: 'Kt'; '2. Kt - K B 3' reads as descriptive notation, as Nf3: give notation "
+        '"descriptive", or give Nf3'
+    )
+    assert "Nf3" in numbered["error"]["legal_moves"]
+    # A string is not read item by item, and a move that reads as no move adds nothing.
+    assert validate_moves("start", "1. e4 Kt - K B 3")["error"]["message"] == "invalid san: 'Kt'"
+    assert (
+        validate_moves("start", ["1. e4", "Kt - K B 9"])["error"]["message"] == "invalid san: 'Kt'"
+    )
+
+
+@pytest.mark.parametrize(
+    ("item", "castles"),
+    [
+        ("O - O", "O-O"),
+        ("4. 0 - 0", "O-O"),
+        ("O - O - O", "O-O-O"),
+        ("O - O +", "O-O+"),
+        ("O - O +!", "O-O+!"),
+    ],
+)
+def test_validate_moves_says_to_give_castling_with_spaces_as_o_o_and_names_no_notation(
+    item: str, castles: str
+) -> None:
+    result = validate_moves("start", ["e4", "e5", "Nf3", "Nc6", "Bc4", "Bc5", item])
+    assert result["error"]["index"] == 6
+    assert result["error"]["message"].endswith(f"; give castling as {castles}")
+    assert "descriptive" not in result["error"]["message"]
+
+
 def test_validate_moves_deduces_black_to_move_when_only_black_can_play_the_line() -> None:
     result = validate_moves(BLACK_FORK, ["Ne2+", "Kf1", "Nxc1"])
     assert result["ok"] is True, result["error"]

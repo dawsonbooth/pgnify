@@ -69,10 +69,36 @@ _PICTURE_IN_A_MOVE = (
 )
 _GIVE_SAN = "; give the move meant in SAN"
 _RUN_TOGETHER = "moves run together: give the moves apart, each as its own san"
+_RUN_TOGETHER_DESCRIPTIVE = (
+    "moves run together in descriptive notation: give the moves apart, each as its own san, "
+    'with notation "descriptive"'
+)
+_READS_AS_DESCRIPTIVE = (
+    "{subject} reads as descriptive notation, as {sans}: "
+    'give notation "descriptive", or give {sans}'
+)
+# What a move begins with after its number: a letter, a picture's "[", or castling's "0" before
+# its dash.
+_MOVE_START = re.compile(r"[A-Za-z\[]|0\s*[-\u2010-\u2015\u2212]")
 _VARIATION_RULE = (
     "A variation replaces the move it is given on: its first move is made instead of that move, "
     "by the same side, and both sides then move in turn."
 )
+_MARKS_WHITE = "a number with one period or none"
+_MARKS_BLACK = 'a run of periods or "…"'
+_LEFT_OUT = "a move before it may be left out or given twice"
+_FROM_A_LATER_POSITION = (
+    "moves before it may be left out, or the game starts from a later position, which start_fen "
+    "gives"
+)
+_START_FEN = "start_fen's side to move or its move number may be wrong"
+_COUNT_FROM_ONE = "the count began at move 1, because the first move gave no number"
+_STARTS_LATER = "the game may start from a later position, which start_fen gives"
+_SAVED_COUNT = (
+    "the saved game may count its moves from the wrong number, which only a build without after "
+    "can change"
+)
+_TELL_APART = "; give the moves the numbers the book prints, which tell these apart"
 _PART_VARIATION = " (the v numbers in this path count the part's own variations, not the game's)"
 
 
@@ -89,8 +115,10 @@ def validate_moves(
     moves: a line of PGN movetext, as one string or a list: SAN moves with move numbers (1., 1...
     or 1), suffix annotations (! ? !! ?? !? ?!), NAGs ($1) and a final result, as PGN allows.
     A move number marking the other side's move is an error, and so is a capture, check or mate
-    mark that the move contradicts. Give a piece the book prints as a picture by the picture's
-    id, as build_pgn takes it: "2 [0ebed3]c3".
+    mark that the move contradicts. validate_moves checks only the side a move number marks;
+    build_pgn also checks its value. A number without periods marks White's move in build_pgn and
+    on a descriptive item of validate_moves, and no side on a SAN one. Give a piece the book prints
+    as a picture by the picture's id, as build_pgn takes it: "2 [0ebed3]c3".
 
     notation, optional: "descriptive" for a book that prints its moves in English descriptive
     notation, such as "P - K 4", "Kt x B ch" and "Castles". Give the moves as the book prints them,
@@ -147,6 +175,8 @@ def validate_moves(
                 for side in (chess.WHITE, chess.BLACK)
             ):
                 unplayable["message"] += f" ({_NEITHER_SIDE})"
+            if not isinstance(moves, str) and (item := _item_of(moves, line, index)):
+                unplayable["message"] += _other_reading(board, item, one_move=False)
             result |= {"ok": False, "error": {"index": index, **unplayable}}
             break
         played = board.san(move)
@@ -174,6 +204,44 @@ def _movetext(tokens: list[str]) -> list[tuple[str, chess.Color | None]]:
         line.append((_SUFFIX.sub("", token), marked))
         marked = None
     return line
+
+
+class _Unnumbered(str):
+    """A move without its number, which keeps the text as given, number and all, in printed."""
+
+    printed: str
+
+    def __new__(cls, move: str, printed: str) -> "_Unnumbered":
+        unnumbered = super().__new__(cls, move)
+        unnumbered.printed = printed
+        return unnumbered
+
+
+def _printed(san: str) -> str:
+    """The move as the model gave it, with its number if it had one."""
+    return getattr(san, "printed", san)
+
+
+def _numbered(text: str) -> descriptive.Number | None:
+    """The move number that text begins with, if a move follows it (_MOVE_START) and its value
+    is 1 or more."""
+    number = descriptive.read_number(text)
+    if number is None or number.value < 1 or not _MOVE_START.match(number.rest):
+        return None
+    return number
+
+
+def _item_of(
+    items: list[str], line: list[tuple[str, chess.Color | None]], index: int
+) -> str | None:
+    """The item of items that begins with the move at index of line, else None."""
+    seen = 0
+    for item in items:
+        moves = _movetext(_given_pictures(item).split())
+        if index < seen + len(moves):
+            return item if index == seen and moves[0][0] == line[index][0] else None
+        seen += len(moves)
+    return None
 
 
 def _start(
@@ -724,6 +792,48 @@ def _unplayable(board: chess.Board, san: str, error: ValueError) -> dict[str, An
     return {"move": san, "message": str(error), "legal_moves": legal}
 
 
+def _other_reading(board: chess.Board, text: str, *, one_move: bool) -> str:
+    """The note to add to a move's refusal from what its text reads as instead: castling given
+    with spaces, as the castling to give; with one_move, moves legal one after the other in SAN,
+    as moves to give apart; else a descriptive reading from board, as moves to give apart in
+    descriptive notation if one_move and it has more than one, otherwise as its SAN. "" for a
+    text that is SAN in form, refused for another reason such as a wrong mark, and for one that
+    reads as none of these. one_move: text is one move's san; else it is a list item, which may
+    be a row."""
+    number = _numbered(text)
+    move, annotation = _split_suffix(number.rest if number else text)
+    if _sanlike(move):
+        return ""
+    compact = "".join(move.split())
+    if castles := descriptive.O_O.fullmatch(compact.rstrip("+#")):
+        marks = compact[len(castles[0]) :] + (annotation or "")
+        return f"; give castling as {'O-O-O' if castles[0].count('-') == 2 else 'O-O'}{marks}"
+    if one_move:
+        moves = [san for san, _ in _movetext(text.split())]
+        if len(moves) > 1 and _in_turn(board, moves):
+            return f"; {_RUN_TOGETHER}"
+    readings = descriptive.read_line(board, text)
+    if not readings or any(reading.move is None for reading in readings):
+        return ""
+    if one_move and len(readings) > 1:
+        return f"; {_RUN_TOGETHER_DESCRIPTIVE}"
+    return "; " + _READS_AS_DESCRIPTIVE.format(
+        subject="it" if one_move else repr(text),
+        sans=" ".join(str(reading.san) for reading in readings),
+    )
+
+
+def _in_turn(board: chess.Board, sans: list[str]) -> bool:
+    """Whether the sans are legal one after the other from board, their marks left unchecked."""
+    board = board.copy()
+    for san in sans:
+        try:
+            board.push(_parse(board, san, marks=False))
+        except ValueError:
+            return False
+    return True
+
+
 def check_notation(notation: str | None) -> None:
     """ValueError unless notation is "descriptive", or left out for SAN."""
     if notation not in (None, "descriptive"):
@@ -740,11 +850,13 @@ class SavedPart(NamedTuple):
 
 
 class MoveReadings(NamedTuple):
-    """The result of reading the moves of a spec in descriptive notation: the errors, as the build
-    gives them, and the moves read with notes, each as {path, printed, san, notes}."""
+    """The result of reading the moves of a spec before it is built, for their notation and their
+    numbers: the errors, as the build gives them, the moves read with notes, each as {path,
+    printed, san, notes}, and the note, by path, to add to the build's error at a move."""
 
     errors: list[dict[str, Any]]
     readings: list[dict[str, Any]]
+    notes: dict[str, str]
 
 
 def _sanlike(san: str) -> bool:
@@ -775,44 +887,214 @@ def _read_notation_move(board: chess.Board, text: str) -> descriptive.Reading:
 
 
 def read_notation(
-    spec: dict[str, Any], notation: str | None, part: SavedPart | None = None
+    spec: dict[str, Any],
+    notation: str | None,
+    part: SavedPart | None = None,
+    known: dict[str, str] | None = None,
 ) -> MoveReadings:
-    """Read the moves of a spec given in notation as SAN, in place, before it is built or saved.
-    Each move is read on the board where it is played, with the moves before it. A line stops at
-    its first move that does not read, and that move and the rest of its line are left out of the
-    spec. A whole game's start_fen, if a placement alone, gets the side to move that reads the
-    main line and becomes a full FEN. With part, the spec is a part of the saved game, read from
-    the board the saved line makes at part.after, and its variations are numbered by the part's
-    own order."""
-    if notation is None:
-        return MoveReadings([], [])
-    neither = False
+    """Read the moves of a spec in place, before it is built or saved: their move numbers, and with
+    notation, their text as SAN. Each move is read on the board where it is played, with the moves
+    before it. A line stops at its first move that does not read, and that move and the rest of
+    its line are left out of the spec. A whole game's start_fen, if a placement alone, becomes a
+    full FEN: the side to move and move number its first move's number marks, else the side that
+    reads the main line. With part, the spec is a part of the saved game, read from the board the
+    saved line makes at part.after, and its variations are numbered by the part's own order.
+    known, without part: the pieces the pictures in the moves are read as.
+
+    A move that begins with its move number, in notation or not, loses the number where it is
+    that of the move's place; where it is not, the move is an error and the rest of its line is
+    left out."""
+    moves = spec.get("moves", [])
+    has_numbers = _numbered_in(moves)
+    if notation is None and not has_numbers:
+        return MoveReadings([], [], {})
+    neither, side_note = False, ""
+    known = part.known if part else (known or {})
     if part is None:
         board, prefix = chess.Board(), ""
+        start_causes = _StartCauses.of(spec.get("start_fen") or "")
         if spec.get("start_fen"):
-            board, neither = _start_of(spec, [move["san"] for move in spec.get("moves", [])])
+            board, neither, side_note = _start_of(
+                spec, [move["san"] for move in moves], notation, known
+            )
+    elif part.after != "start":
+        saved = part.record["spec"]
+        board, prefix = _locate(saved, part.after, part.record["start"], part.known)[3:]
+        start_causes = _StartCauses.after(part.after)
     else:
         saved = part.record["spec"]
-        texts = [move["san"] for move in spec.get("moves", [])]
-        if part.after != "start":
-            board, prefix = _locate(saved, part.after, part.record["start"], part.known)[3:]
+        texts = [move["san"] for move in moves]
+        board, prefix = part.record["start"].copy(), ""
+        start_fen = saved.get("start_fen") or ""
+        alone = start_fen != "start" and len(start_fen.split()) == 1
+        if saved.get("moves"):
+            start_causes = _StartCauses.after("start")
+        elif alone:
+            start_causes = _StartCauses.of(start_fen)
         else:
-            board, prefix = part.record["start"].copy(), ""
-            if len(saved.get("start_fen", "").split()) == 1 and not saved.get("moves") and texts:
-                # A first part with no moves leaves the side to move to the line that follows.
-                board, neither = _start_of(saved, texts)
+            # A part gives no start_fen: only a build without after changes where the count starts.
+            start_causes = _StartCauses((_SAVED_COUNT,), (_SAVED_COUNT,))
+        if alone and not saved.get("moves") and texts:
+            # A first part with no moves leaves the side to move to the line that follows.
+            board, neither, side_note = _start_of(saved, texts, notation, known)
     errors: list[dict[str, Any]] = []
     readings: list[dict[str, Any]] = []
-    _read_moves(board, spec.get("moves", []), prefix, errors, readings)
+    if has_numbers:
+        _read_numbers(moves, board, 0, prefix, start_causes, errors)
+    if notation is not None:
+        _read_moves(board, moves, prefix, errors, readings)
     if neither and errors:
-        errors[0]["message"] += (
+        min(errors, key=_path_order)["message"] += (
             f" ({_NEITHER_SIDE}: give start_fen with its side to move to settle it)"
         )
     if part is not None:
         for error in errors:
             if "/v" in error["path"][len(prefix) :]:
                 error["message"] += _PART_VARIATION
-    return MoveReadings(errors, readings)
+    notes = {_move_path(board, 0): side_note} if side_note else {}
+    return MoveReadings(errors, readings, notes)
+
+
+def _numbered_in(line: list[Any]) -> bool:
+    """Whether a move of the line or of its variations begins with a move number."""
+    return any(
+        _numbered(move["san"]) is not None
+        or any(_numbered_in(variation) for variation in move.get("variations", []))
+        for move in line
+    )
+
+
+class _StartCauses(NamedTuple):
+    """What the start of a game may have set wrongly, for the causes named for a move number. first:
+    for the game's first move, which no move comes before. later: for any other move. before:
+    moves of a saved game come before the line, which is a part's."""
+
+    first: tuple[str, ...]
+    later: tuple[str, ...]
+    before: bool = False
+
+    @classmethod
+    def of(cls, start_fen: str) -> "_StartCauses":
+        """The causes a game's start_fen gives, "" for none."""
+        if start_fen in ("", "start"):
+            return cls((_FROM_A_LATER_POSITION,), (_STARTS_LATER,))
+        if len(start_fen.split()) > 1:
+            return cls((_START_FEN,), (_START_FEN,))
+        return cls((_COUNT_FROM_ONE,), (_COUNT_FROM_ONE,))
+
+    @classmethod
+    def after(cls, path: str) -> "_StartCauses":
+        """The causes a part of a saved game gives, merged after the move at path."""
+        causes = (f"the part's after, {path!r}, may name the wrong move", _SAVED_COUNT)
+        return cls(causes, causes, before=path != "start")
+
+
+def _misplaced(
+    numbered: descriptive.Number, place: tuple[int, chess.Color], causes: str
+) -> str | None:
+    """Why the number is not that of the move's place, None if it is. causes: what may have set the
+    place wrongly."""
+    value, side = place
+    if (numbered.value, numbered.marked) == (value, side):
+        return None
+    number = f"the move number {numbered.printed} before {numbered.rest!r}"
+    if numbered.value == value:
+        how = _MARKS_WHITE if numbered.marked == chess.WHITE else _MARKS_BLACK
+        return (
+            f"{number} marks {_SIDES[numbered.marked]}'s move, as {how} does, and the move's own "
+            f"is move {value} by {_SIDES[side]}: {causes}"
+        )
+    return f"{number} is not the move's own, move {value} by {_SIDES[side]}: {causes}"
+
+
+def _read_numbers(
+    line: list[Any],
+    start: chess.Board,
+    ply: int,
+    prefix: str,
+    start_causes: _StartCauses,
+    errors: list[dict[str, Any]],
+    replaces: bool = False,
+    agreed: bool = False,
+    replaced_agreed: bool = False,
+) -> None:
+    """Take the move number off each move of line that begins with one, in place, where it is
+    that of the move's place: the move ply plies after start, with variations at the place of the
+    move they replace. A move whose number is not that of its place is added to errors, and the
+    line from that move is left out. start_causes: what the game's start may have set wrongly,
+    for the causes named. agreed: a number before the line, on its path, agreed with its move's
+    place. replaces: line is a variation, whose first move may be on the wrong move, and
+    replaced_agreed: the move it replaces carried a number that agreed. Each move whose number
+    agreed becomes an _Unnumbered."""
+    line_agreed = False
+    for index, move_spec in enumerate(line):
+        path = f"{prefix}{_move_path(start, ply + index)}"
+        agreed_here = False
+        if (numbered := _numbered(move_spec["san"])) is not None:
+            causes = _causes(
+                start_causes,
+                before=index > 0 or ply > 0 or start_causes.before,
+                before_in_build=index > 0 or ply > 0,
+                variation=replaces and not line_agreed,
+                first_replaced=replaces and index == 0 and replaced_agreed,
+                agreed=agreed,
+            )
+            if why := _misplaced(numbered, _move_place(start, ply + index), causes):
+                errors.append({"path": path, "move": move_spec["san"], "message": why})
+                del line[index:]
+                return
+            move_spec["san"] = _Unnumbered(numbered.rest, move_spec["san"])
+            agreed = line_agreed = agreed_here = True
+        for number, variation in enumerate(move_spec.get("variations", []), start=1):
+            _read_numbers(
+                variation,
+                start,
+                ply + index,
+                f"{path}/v{number}/",
+                start_causes,
+                errors,
+                replaces=True,
+                agreed=agreed,
+                replaced_agreed=agreed_here,
+            )
+
+
+def _causes(
+    start_causes: _StartCauses,
+    *,
+    before: bool,
+    before_in_build: bool,
+    variation: bool,
+    first_replaced: bool,
+    agreed: bool,
+) -> str:
+    """What may have set the place of a move wrongly, for its number that is not its own. before:
+    a move comes before it, in its line, in the lines it branches from or in the saved game.
+    before_in_build: one of those moves is in this build, where its number can be given.
+    variation: it is in a variation and no number before it in that variation agreed. A move that
+    comes before it may be left out, unless first_replaced: it is the first of a variation and
+    the move the variation replaces carried a number that agreed. agreed: a number before it on
+    its path agreed, which leaves the start out."""
+    causes = []
+    if variation:
+        causes.append("the variation may be on the wrong move")
+    if before and not first_replaced:
+        causes.append(_LEFT_OUT)
+    if not agreed:
+        causes += start_causes.later if before else start_causes.first
+    # Numbers on moves of this build before it, or on the move a variation replaces, tell the
+    # causes apart; a saved game's numbers are not kept.
+    hint = _TELL_APART if len(causes) > 1 and (before_in_build or variation) else ""
+    return ", or ".join(causes) + hint + (f". {_VARIATION_RULE}" if variation else "")
+
+
+def _path_order(error: dict[str, Any]) -> list[int]:
+    """The place of an error's path in the game's order: a move, then its variations, before the
+    next move."""
+    order: list[int] = []
+    for number, side, variation in re.findall(r"(?:(\d+)([wb])|v(\d+))", error["path"]):
+        order += [int(number), int(side == "b")] if number else [int(variation)]
+    return order
 
 
 def _read_moves(
@@ -831,10 +1113,13 @@ def _read_moves(
     board = board.copy()
     for index, move_spec in enumerate(line):
         path = f"{prefix}{_move_path(board, 0)}"
-        printed = move_spec["san"]
-        read = _read_notation_move(board, printed)
+        text = move_spec["san"]
+        printed = _printed(text)
+        read = _read_notation_move(board, text)
         if read.error is not None:
             error = _unread(board, read)
+            if error["move"] == text:
+                error["move"] = printed
             if replaces and index == 0 and read.error == descriptive.NO_FIT:
                 error["message"] += f". {_VARIATION_RULE}"
             errors.append({"path": path, **error})
@@ -842,7 +1127,8 @@ def _read_moves(
             return
         if read.move is None:
             return
-        move_spec["san"] = f"{read.san}{read.annotation}"
+        san = f"{read.san}{read.annotation}"
+        move_spec["san"] = _Unnumbered(san, printed) if isinstance(text, _Unnumbered) else san
         if read.notes:
             readings.append(
                 {
@@ -857,25 +1143,63 @@ def _read_moves(
         board.push(read.move)
 
 
-def _start_of(spec: dict[str, Any], texts: list[str]) -> tuple[chess.Board, bool]:
-    """The board of spec's start_fen, and whether it is a placement alone that neither side to
-    move reads the moves in texts from. A placement alone gets the side that reads texts, the
-    only one that does, else White; spec's start_fen then becomes the full FEN, so that the
-    build starts from the same board."""
-    board = chess.Board(spec["start_fen"])
-    if len(spec["start_fen"].split()) > 1:
-        return board, False
-    sides = _place(board, texts)
+def _start_of(
+    spec: dict[str, Any], texts: list[str], notation: str | None, known: dict[str, str]
+) -> tuple[chess.Board, bool, str]:
+    """The board of spec's start_fen, whether it is a placement alone that neither side to move
+    reads the moves in texts from, and _side_note's note for the first move. A placement alone
+    gets the side and the move number that the first move's number marks; without one, the side
+    that reads texts, the only one that does, else White. spec's start_fen then becomes the full
+    FEN, so that the build starts from the same board. Without notation, texts are SAN, as
+    validate_moves reads them, with pictures read by known."""
+    start = spec["start_fen"]
+    board = chess.Board() if start == "start" else chess.Board(start)
+    if start == "start" or len(start.split()) > 1:
+        return board, False, ""
+    number = _numbered(texts[0]) if texts else None
+    neither, note = False, ""
+    if number:
+        board.turn, board.fullmove_number = number.marked, number.value
+        note = _side_note(board, number, notation, known)
+    elif notation is None:
+        board = _start_board(spec, known, texts)
+    else:
+        neither = not _place(board, texts)
     if texts:
         spec["start_fen"] = board.fen()
-    return board, bool(texts) and not sides
+    return board, neither, note
 
 
-def with_read_errors(built: dict[str, Any], errors: list[dict[str, Any]]) -> dict[str, Any]:
-    """The build with the errors of reading its moves before its own, and not ok if it has any."""
-    if not errors:
-        return built
-    return {**built, "ok": False, "errors": [*errors, *built["errors"]]}
+def _side_note(
+    board: chess.Board, number: descriptive.Number, notation: str | None, known: dict[str, str]
+) -> str:
+    """The note for a first move that a placement alone gives the side its number marks: if the
+    move, without its number, is not legal for that side but is for the other, that a placement
+    alone takes its side to move from the number. Else ""."""
+    if notation is None:
+        move = _split_suffix(number.rest)[0]
+        plays = [side for side in (chess.WHITE, chess.BLACK) if _plays(board, side, [move], known)]
+    else:
+        plays = _reading_sides(board, [number.rest])
+    if board.turn in plays or not plays:
+        return ""
+    return (
+        f"; the move number marks {_SIDES[board.turn]}'s move, and a placement alone takes its "
+        f"side to move from it, but only {_SIDES[not board.turn]} can play this move"
+    )
+
+
+def with_read_errors(built: dict[str, Any], read: MoveReadings) -> dict[str, Any]:
+    """The build with the errors of reading its moves added to its own, in the order of their
+    paths, and not ok if it has any; the read's notes are added to the errors at their paths."""
+
+    def noted(error: dict[str, Any]) -> dict[str, Any]:
+        return {**error, "message": error["message"] + read.notes.get(error["path"], "")}
+
+    if not read.errors:
+        return {**built, "errors": [noted(error) for error in built["errors"]]}
+    merged = sorted(map(noted, [*read.errors, *built["errors"]]), key=_path_order)
+    return {**built, "ok": False, "errors": merged}
 
 
 def check_fen(fen: str) -> dict[str, Any]:
@@ -962,16 +1286,19 @@ def build_pgn(
     """Build one PGN game from a structured spec, checking every move.
 
     spec: headers (Event, Round, Annotator, ...); start_fen, which adds SetUp and FEN, a placement
-    alone taking its side to move as validate_moves deduces it from the main line; comment,
-    before the first move, alone for a text-only game; moves, the main line, each move with its
-    san (a suffix annotation such as "d5!" is read as its NAG; a capture, check or mate mark that
-    the move contradicts is an error) and optionally comment, the book's commentary after that
-    move, nags (1 !, 2 ?, 3 !!, 4 ??, 5 !?, 6 ?!) and variations, the lines that replace this
-    move, a list of lines each a list of moves in the same form, whose moves may have variations
-    of their own: a line's first move is made instead of this move, by the same side, from the
-    position before it, and both sides then move in turn; and result, one of 1-0, 0-1, 1/2-1/2
-    and *, else the headers' Result, else *. For example, after 1.e4 e5, the move 2.Nf3 with a
-    comment and two variations, 2.f4 exf4 and 2.Bc4: {"san": "Nf3", "comment": "...",
+    alone taking its side to move and its move number from the number of the main line's first
+    move, where that move carries one, else its side as validate_moves deduces it from the main
+    line; comment, before the first move, alone for a text-only game; moves, the main line, each
+    move with its san (a suffix annotation such as "d5!" is read as its NAG; a capture, check or
+    mate mark that the move contradicts is an error; a move may carry its number, as "17. Nf3"
+    or "17...Nf6", which must be the move's own: one period or none marks White's move, a run of
+    periods or "…" Black's) and optionally comment, the book's commentary after that move, nags
+    (1 !, 2 ?, 3 !!, 4 ??, 5 !?, 6 ?!) and variations, the lines that replace this move, a list of
+    lines each a list of moves in the same form, whose moves may have variations of their own: a
+    line's first move is made instead of this move, by the same side, from the position before
+    it, and both sides then move in turn; and result, one of 1-0, 0-1, 1/2-1/2 and *, else the
+    headers' Result, else *. For example, after 1.e4 e5, the move 2.Nf3 with a comment and two
+    variations, 2.f4 exf4 and 2.Bc4: {"san": "Nf3", "comment": "...",
     "variations": [[{"san": "f4"}, {"san": "exf4"}], [{"san": "Bc4"}]]}. Within the first,
     Black's other reply 2...d5 is a variation of 2...exf4: [{"san": "f4"}, {"san": "exf4",
     "variations": [[{"san": "d5"}]]}]. The commentary on one move may give a line for the next:
@@ -981,14 +1308,14 @@ def build_pgn(
     so it cannot be a variation.
 
     notation, optional: "descriptive" for a book that prints its moves in English descriptive
-    notation. Give each move's san as the book prints it, without its number, as "Kt x B ch":
-    pgnify reads it as the one legal move it means and builds the game in SAN. A printed ! or ?
-    becomes its NAG. Give two moves the layout runs together as two moves. A move that reads as no
-    legal move, or as more than one, is an error with its path, and with candidates when several
-    fit or when a wing fits none; give that move in SAN. A piece named by its wing, as "K Kt", is
-    the one that stood on that wing where the game began, so build a game from its start or its
-    diagram, whole or in parts with after; a start_fen from the middle of a game names pieces by
-    where they stand in it.
+    notation. Give each move's san as the book prints it, as "Kt x B ch": pgnify reads it as the
+    one legal move it means and builds the game in SAN. A printed ! or ? becomes its NAG. Give two
+    moves the layout runs together as two moves. A move that reads as no legal move, or as more
+    than one, is an error with its path, and with candidates when several fit or when a wing fits
+    none; give that move in SAN. A piece named by its wing, as "K Kt", is the one that stood on
+    that wing where the game began, so build a game from its start or its diagram, whole or in
+    parts with after; a start_fen from the middle of a game names pieces by where they stand in
+    it.
 
     A piece the book prints as a picture is given by the picture's id as doc_text marks it, in
     place of the piece's letter, in a san or a comment: "[0ebed3]c3", not by a letter worked out
@@ -1040,18 +1367,19 @@ def build_pgn(
     without its headers and start_fen, since a build without after replaces the whole game.
 
     Returns ok; pgn, the game as built, up to any illegal move; errors, each with the path of the
-    move that is not legal, or whose comment gives a picture no move reads ("comment" for the
-    game's comment), the move, why, and the legal moves there, and for a variation that is not
-    legal, any neighbouring move in place of which it would be legal; and pictures, when the
-    moves give any, each picture read with its piece, as far as the moves are legal. A path names
-    moves as the game numbers them: from the initial position "1b" is Black's first move and
-    "3w/v1/3b" the second move of the first variation on White's third; from a FEN at move 30
-    with White to move, the first move is "30w". With a name, instead of pgn: saved, the name, or
-    null if the game was not saved; replaced, whether it replaced a game saved before; outline,
-    the game's moves with each comment cut to its first five words, to check where each comment
-    sits; plies, variations and comments, as check_pgn counts them; and, when a part replaced
-    comments, replaced_comments, each as {path, comment}. With notation, readings lists each move
-    read with a note, as {path, printed, san, notes}.
+    move that is not legal, whose number is not its own, or whose comment gives a picture no move
+    reads ("comment" for the game's comment), the move, why, and, for a move that is not legal,
+    the legal moves there, and for a variation that is not legal, any neighbouring move in place
+    of which it would be legal; and pictures, when the moves give any, each picture read with its
+    piece, as far as the moves are legal. A path names moves as the game numbers them: from the
+    initial position "1b" is Black's first move and "3w/v1/3b" the second move of the first
+    variation on White's third; from a FEN at move 30 with White to move, the first move is
+    "30w". With a name, instead of pgn: saved, the name, or null if the game was not saved;
+    replaced, whether it replaced a game saved before; outline, the game's moves with each
+    comment cut to its first five words, to check where each comment sits; plies, variations and
+    comments, as check_pgn counts them; and, when a part replaced comments, replaced_comments,
+    each as {path, comment}. With notation, readings lists each move read with a note, as {path,
+    printed, san, notes}.
     """
     check_notation(notation)
     whole = read_spec(spec)
@@ -1059,14 +1387,14 @@ def build_pgn(
     replaced: list[tuple[str, Any]] = []
     saved: dict[str, str] = {}
     if after is None:
-        notated = read_notation(whole, notation)
+        notated = read_notation(whole, notation, known=known)
     else:
         record = saved_game(name, store)
         saved = record["pictures"]
         known = known | saved
         notated = read_notation(whole, notation, SavedPart(record, after, known))
         whole, replaced = merge_part(record, whole, after, known)
-    built = with_read_errors(with_saved_pictures(build_game(whole, known), saved), notated.errors)
+    built = with_read_errors(with_saved_pictures(build_game(whole, known), saved), notated)
     if name is None:
         result = built
     else:
@@ -1384,7 +1712,9 @@ def _merge_line(
         saved_move = _saved_move(board, node["san"], known)
         matches = _possible_moves(board, move["san"], known)
         if matches != [saved_move]:
-            raise ValueError(_not_continued(board, path, saved_move, move["san"], matches))
+            raise ValueError(
+                _not_continued(board, path, saved_move, _printed(move["san"]), matches)
+            )
         _merge_move(node, move, board, path, known, replaced)
         board.push(saved_move)
 
@@ -1536,9 +1866,17 @@ def build_game(
     }
 
 
-def _start_board(spec: dict[str, Any], known: dict[str, str]) -> chess.Board:
-    """The position a spec's game starts from."""
-    main = [_split_suffix(move["san"])[0] for move in spec.get("moves", [])]
+def _start_board(
+    spec: dict[str, Any], known: dict[str, str], texts: list[str] | None = None
+) -> chess.Board:
+    """The position a spec's game starts from, a placement alone taking the side that plays the
+    moves of texts, else of the spec, each without a move number it begins with. read_notation
+    has already made start_fen a full FEN wherever the first move carried a number."""
+    if texts is None:
+        texts = [move["san"] for move in spec.get("moves", [])]
+    main = [
+        _split_suffix(number.rest if (number := _numbered(text)) else text)[0] for text in texts
+    ]
     return _start(spec["start_fen"], main, None, known)[0]
 
 
@@ -1591,10 +1929,16 @@ def _spec_lines(
             )
 
 
+def _move_place(start: chess.Board, ply: int) -> tuple[int, chess.Color]:
+    """The move number and side of the move ply plies after start."""
+    half = ply + (start.turn == chess.BLACK)
+    return start.fullmove_number + half // 2, chess.BLACK if half % 2 else chess.WHITE
+
+
 def _move_path(start: chess.Board, ply: int) -> str:
     """The number and side of the move ply plies after start, such as "3w"."""
-    half = ply + (start.turn == chess.BLACK)
-    return f"{start.fullmove_number + half // 2}{'b' if half % 2 else 'w'}"
+    number, side = _move_place(start, ply)
+    return f"{number}{'b' if side == chess.BLACK else 'w'}"
 
 
 def _split_suffix(san: str) -> tuple[str, str | None]:
@@ -1631,26 +1975,29 @@ def _add_line(
     for index, move_spec in enumerate(line):
         board = parent.board()
         path = f"{prefix}{_move_path(board, 0)}"
-        san, nags = _split_suffix(move_spec["san"])[0], _nags(move_spec)
+        (san, suffix), nags = _split_suffix(move_spec["san"]), _nags(move_spec)
         try:
             move = _parse(board, reading.move(san, path))
         except ValueError as error:
-            unplayable = _unplayable(board, move_spec["san"], error)
-            if nearby:
+            unplayable = _unplayable(board, _printed(move_spec["san"]), error)
+            unplayable["message"] += _other_reading(board, san + (suffix or ""), one_move=True)
+            if nearby and not any(isinstance(move["san"], _Unnumbered) for move in line):
                 unplayable["message"] += _elsewhere(line, nearby, reading)
             errors.append({"path": path, **unplayable})
             return
         comment = comments(move_spec.get("comment", ""), path)
         child = parent.add_variation(move, comment=reading.text(comment), nags=nags)
         if why := reading.unread(comment):
-            errors.append({"path": path, "move": move_spec["san"], "message": why})
+            errors.append({"path": path, "move": _printed(move_spec["san"]), "message": why})
         beside = [before] if before else []
         if index + 1 < len(line):
             after = child.board()
-            beside.append((after, f"{prefix}{_move_path(after, 0)}", line[index + 1]["san"]))
+            beside.append(
+                (after, f"{prefix}{_move_path(after, 0)}", _printed(line[index + 1]["san"]))
+            )
         for number, variation in enumerate(move_spec.get("variations", []), start=1):
             _add_line(parent, variation, f"{path}/v{number}/", errors, reading, beside, comments)
-        before = (board, path, move_spec["san"])
+        before = (board, path, _printed(move_spec["san"]))
         parent = child
 
 

@@ -242,15 +242,39 @@ def marked_side(text: str) -> chess.Color | None:
     return _split_number(re.split(r"[;,]", re.sub(r"\s+", " ", text))[0])[0]
 
 
+@dataclass(frozen=True)
+class Number:
+    """A move number at the start of a text: as printed, its value, the side it marks, as
+    read_number reads it, and the rest of the text."""
+
+    printed: str
+    value: int
+    marked: chess.Color
+    rest: str
+
+
+def read_number(text: str) -> Number | None:
+    """The move number that text begins with, or None. A run of periods, spaced or not, or "…"
+    after the number marks Black's move; one period or none marks White's. A number followed by a
+    hyphen is no number, as the "0" of "0 - 0"; "10-0" has the number 1, before "0-0"."""
+    text = text.lstrip()
+    number = _MOVE_NUMBER.match(text)
+    if number is None:
+        return None
+    periods = number.group(2) or "."
+    marked = chess.BLACK if periods == "…" or periods.count(".") > 1 else chess.WHITE
+    return Number(
+        text[: number.end()].strip(), int(number.group(1)), marked, text[number.end() :].strip()
+    )
+
+
 def _split_number(segment: str) -> tuple[chess.Color | None, str]:
-    """A segment's move number, as the side it marks (White by one period or none, Black by a run
-    of them), None when the segment has no number, and the rest of the segment."""
-    number = _MOVE_NUMBER.match(segment.lstrip())
+    """A segment's move number, as the side it marks, None when the segment has no number, and the
+    rest of the segment."""
+    number = read_number(segment)
     if number is None:
         return None, segment.strip()
-    periods = number.group(2) or "."
-    black = periods == "…" or periods.count(".") > 1
-    return (chess.BLACK if black else chess.WHITE), segment.lstrip()[number.end() :].strip()
+    return number.marked, number.rest
 
 
 def _is_move(text: str) -> bool:

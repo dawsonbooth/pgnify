@@ -1,8 +1,24 @@
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
-from support import BLACK_FORK, FORK, move_specs
+from support import (
+    BLACK_FORK,
+    BLACK_ROOK,
+    COUNT_FROM_ONE,
+    FIRST_STARTS_LATER,
+    FORK,
+    LEFT_OUT,
+    ROOKS,
+    START_FEN_WRONG,
+    STARTS_LATER,
+    TELL_APART,
+    VARIATION_RULE,
+    VARIATION_WRONG,
+    move_specs,
+    movetext,
+)
 
 from pgnify.chess_tools import GameSpec, MoveSpec, build_pgn, read_games, validate_moves
 
@@ -15,11 +31,6 @@ def store(tmp_path: Path) -> str:
 @pytest.fixture
 def figurines(tmp_path: Path) -> str:
     return str(tmp_path / "pictures.json")
-
-
-def _movetext(pgn: str) -> str:
-    """The movetext of one game's PGN, its whitespace folded to single spaces."""
-    return " ".join(pgn.split("\n\n", 1)[1].split())
 
 
 def test_build_pgn_round_trips_a_variation_and_a_comment() -> None:
@@ -118,6 +129,417 @@ def test_build_pgn_reports_an_illegal_move_by_its_path() -> None:
     assert result["ok"] is False
     assert result["errors"][0]["path"] == "1b"
     assert "e4" in result["errors"][0]["message"]
+
+
+def test_build_pgn_reads_a_move_that_begins_with_its_number() -> None:
+    numbered = ["1. e4", "1... e5", "2.Nf3", "2...Nc6", "3 Bb5"]
+    result = build_pgn({"moves": move_specs(*numbered)})
+    assert result["ok"] is True, result["errors"]
+    assert movetext(result["pgn"]) == "1. e4 e5 2. Nf3 Nc6 3. Bb5 *"
+    from_a_fen = build_pgn({"start_fen": BLACK_FORK, "moves": move_specs("1... Ne2+", "2. Kh1")})
+    assert from_a_fen["ok"] is True, from_a_fen["errors"]
+
+
+def _one_error_of(spec: GameSpec) -> dict[str, Any]:
+    result = build_pgn(spec)
+    assert result["ok"] is False
+    (error,) = result["errors"]
+    return error
+
+
+def _one_error(moves: list[MoveSpec]) -> dict[str, Any]:
+    return _one_error_of({"moves": moves})
+
+
+def test_build_pgn_refuses_a_number_marking_the_other_side() -> None:
+    error = _one_error(move_specs("1. e4", "2. Nf3"))
+    assert (error["path"], error["move"]) == ("1b", "2. Nf3")
+    assert error["message"] == (
+        "the move number 2. before 'Nf3' is not the move's own, move 1 by Black: "
+        "a move before it may be left out or given twice"
+    )
+    assert "legal_moves" not in error
+
+
+def test_build_pgn_refuses_the_number_of_another_move_and_keeps_the_line_before() -> None:
+    result = build_pgn({"moves": move_specs("1. e4", "1... e5", "3. Nf3", "3... Nc6")})
+    (error,) = result["errors"]
+    assert (error["path"], error["move"]) == ("2w", "3. Nf3")
+    assert error["message"] == (
+        "the move number 3. before 'Nf3' is not the move's own, move 2 by White: "
+        "a move before it may be left out or given twice"
+    )
+    assert movetext(result["pgn"]) == "1. e4 e5 *"
+
+
+def test_build_pgn_takes_a_number_with_no_periods_or_one_as_marking_white() -> None:
+    for number in ("1 e5", "1. e5"):
+        error = _one_error(move_specs("1 e4", number))
+        assert (error["path"], error["move"]) == ("1b", number)
+        assert error["message"] == (
+            f"the move number {number.split()[0]} before 'e5' marks White's move, as a number "
+            "with one period or none does, and the move's own is move 1 by Black: a move before "
+            "it may be left out or given twice"
+        )
+    result = build_pgn({"moves": move_specs("1 e4", "1 e5")})
+    assert movetext(result["pgn"]) == "1. e4 *"
+
+
+def test_build_pgn_says_which_side_a_number_marks_when_only_the_side_is_not_the_moves() -> None:
+    error = _one_error(move_specs("e4", "e5", "2... Nf3"))
+    assert error["message"] == (
+        "the move number 2... before 'Nf3' marks Black's move, as a run of periods or \"…\" "
+        f"does, and the move's own is move 2 by White: {LEFT_OUT}, or {STARTS_LATER}{TELL_APART}"
+    )
+
+
+def test_build_pgn_refuses_a_variation_whose_number_marks_the_side_of_another_move() -> None:
+    moves: list[MoveSpec] = [
+        *move_specs("e4", "e5", "Nf3"),
+        {"san": "d6", "variations": [move_specs("2 Nc6")]},
+    ]
+    (error,) = build_pgn({"moves": moves})["errors"]
+    assert (error["path"], error["move"]) == ("2b/v1/2b", "2 Nc6")
+    assert error["message"].startswith(
+        "the move number 2 before 'Nc6' marks White's move, as a number with one period or none "
+        "does, and the move's own is move 2 by Black: "
+    )
+    assert error["message"].endswith(
+        f"{VARIATION_WRONG}, or {LEFT_OUT}, or {STARTS_LATER}{TELL_APART}. {VARIATION_RULE}"
+    )
+
+
+def test_build_pgn_checks_the_number_of_a_move_in_a_variation_at_the_move_it_replaces() -> None:
+    def line(variation: list[MoveSpec]) -> list[MoveSpec]:
+        return [{"san": "1. e4"}, {"san": "1... e5", "variations": [variation]}]
+
+    assert build_pgn({"moves": line(move_specs("1... c5", "2. Nf3"))})["ok"] is True
+    (error,) = build_pgn({"moves": line(move_specs("2... c5"))})["errors"]
+    assert (error["path"], error["move"]) == ("1b/v1/1b", "2... c5")
+    assert "is not the move's own, move 1 by Black" in error["message"]
+
+
+def test_build_pgn_blames_the_move_a_variation_is_on_not_the_moves_before_it() -> None:
+    moves: list[MoveSpec] = [
+        {"san": "1. e4"},
+        {"san": "1... e5", "variations": [move_specs("2. d4")]},
+        {"san": "2. Nf3"},
+    ]
+    (error,) = build_pgn({"moves": moves})["errors"]
+    assert (error["path"], error["move"]) == ("1b/v1/1b", "2. d4")
+    assert error["message"] == (
+        "the move number 2. before 'd4' is not the move's own, move 1 by Black: "
+        "the variation may be on the wrong move. A variation replaces the move it is given on: "
+        "its first move is made instead of that move, by the same side, and both sides then "
+        "move in turn."
+    )
+
+
+def test_build_pgn_says_when_a_move_reads_as_descriptive_notation() -> None:
+    error = _one_error(move_specs("e4", "e5", "Kt - K B 3"))
+    assert (error["path"], error["move"]) == ("2w", "Kt - K B 3")
+    assert error["message"] == (
+        "invalid san: 'Kt - K B 3'; it reads as descriptive notation, as Nf3: give notation "
+        '"descriptive", or give Nf3'
+    )
+    assert "Nf3" in error["legal_moves"]
+    # The number that agrees is read first, the rest then as it would be without one.
+    numbered = _one_error(move_specs("1. e4", "1... e5", "2. Kt - K B 3"))
+    assert numbered["message"] == error["message"]
+
+
+def test_build_pgn_adds_nothing_to_a_refusal_that_does_not_read_as_descriptive() -> None:
+    for san in ("e4", "Nf3", "Kt - K B 9", "Q x Q R x Q"):
+        assert ";" not in _one_error(move_specs("e4", san))["message"], san
+
+
+def test_build_pgn_takes_a_move_number_before_a_run_of_periods_for_black() -> None:
+    result = build_pgn(
+        {"moves": move_specs("e4", "1. ... e5", "2. Nf3", "2 \u2026 Nc6", "3. Bb5", "3. . . a6")}
+    )
+    assert result["ok"] is True, result["errors"]
+    assert movetext(result["pgn"]) == "1. e4 e5 2. Nf3 Nc6 3. Bb5 a6 *"
+
+
+def test_build_pgn_keeps_a_suffixed_move_as_given_but_not_in_its_message() -> None:
+    error = _one_error(move_specs("e4", "e5", "Kt - K B 3!"))
+    assert error["move"] == "Kt - K B 3!"
+    assert error["message"] == (
+        "invalid san: 'Kt - K B 3'; it reads as descriptive notation, as Nf3: give notation "
+        '"descriptive", or give Nf3'
+    )
+
+
+@pytest.mark.parametrize(
+    ("castle", "message"),
+    [
+        ("O-O+", "'O-O+' marks check, but the move gives no check"),
+        ("0-0+", "'0-0+' marks check, but the move gives no check"),
+        ("O-O#", "'O-O#' marks mate, but the move does not mate"),
+    ],
+)
+def test_build_pgn_refuses_a_castle_with_a_wrong_mark_as_san_does_and_says_no_more(
+    castle: str, message: str
+) -> None:
+    moves = move_specs("e4", "e5", "Nf3", "Nc6", "Bc4", "Bc5", castle)
+    assert _one_error(moves)["message"] == message
+
+
+@pytest.mark.parametrize("text", ["0 0", "0 Nf3", "0.0", "1/2-1/2", "2)Nf3", "2: Nf3"])
+def test_build_pgn_takes_no_move_number_from_text_that_is_not_one(text: str) -> None:
+    error = _one_error(move_specs("e4", text))
+    assert (error["path"], error["move"]) == ("1b", text)
+    assert error["message"] == f"invalid san: {text!r}"
+
+
+_FULL = "4k3/8/8/8/8/8/8/R3K3 w - - 0 5"
+
+
+@pytest.mark.parametrize(
+    ("start_fen", "line", "path", "causes"),
+    [
+        # The first move has no move before it, so only the start can be wrong.
+        (_FULL, ["6. Ra2"], "5w", START_FEN_WRONG),
+        (None, ["6. e4"], "1w", FIRST_STARTS_LATER),
+        # A later move may also follow a move left out, and the start is blamed too if no number
+        # before it agreed with it.
+        (_FULL, ["Ra2", "Kd7", "9. Rb2"], "6w", f"{LEFT_OUT}, or {START_FEN_WRONG}{TELL_APART}"),
+        (_FULL, ["5. Ra2", "5... Kd7", "9. Rb2"], "6w", LEFT_OUT),
+        (None, ["e4", "e5", "7. Nf3"], "2w", f"{LEFT_OUT}, or {STARTS_LATER}{TELL_APART}"),
+        (None, ["1. e4", "e5", "7. Nf3"], "2w", LEFT_OUT),
+        (ROOKS, ["Ra4", "Kg7", "9. Kg2"], "2w", f"{LEFT_OUT}, or {COUNT_FROM_ONE}{TELL_APART}"),
+        (ROOKS, ["23... Ra4", "Kg2", "9. Kg7"], "24b", LEFT_OUT),
+    ],
+)
+def test_build_pgn_names_the_causes_of_a_wrong_number_that_the_moves_place_allows(
+    start_fen: str | None, line: list[str], path: str, causes: str
+) -> None:
+    spec: GameSpec = {"moves": move_specs(*line)}
+    if start_fen:
+        spec["start_fen"] = start_fen
+    error = _one_error_of(spec)
+    assert error["path"] == path
+    assert error["message"].endswith(f": {causes}"), error["message"]
+
+
+def test_build_pgn_takes_the_move_number_of_a_placement_alone_from_its_first_move() -> None:
+    result = build_pgn({"start_fen": ROOKS, "moves": move_specs("23... Ra4", "24. Kg2")})
+    assert result["ok"] is True, result["errors"]
+    assert f'[FEN "{ROOKS} b - - 0 23"]' in result["pgn"]
+    assert movetext(result["pgn"]) == "23... Ra4 24. Kg2 *"
+    # A number with no periods marks White's move, and a line without a number begins at move 1.
+    white = build_pgn({"start_fen": ROOKS, "moves": move_specs("23 Ra4", "Rb8")})
+    assert f'[FEN "{ROOKS} w - - 0 23"]' in white["pgn"]
+    assert movetext(white["pgn"]) == "23. Ra4 Rb8 *"
+    unnumbered = build_pgn({"start_fen": ROOKS, "moves": move_specs("Ra4", "Rb8")})
+    assert f'[FEN "{ROOKS} w - - 0 1"]' in unnumbered["pgn"]
+    # A number on a later move sets neither the side nor the count.
+    later = build_pgn({"start_fen": ROOKS, "moves": move_specs("Ra4", "1... Kg7")})
+    assert later["ok"] is True, later["errors"]
+    assert f'[FEN "{ROOKS} w - - 0 1"]' in later["pgn"]
+
+
+@pytest.mark.parametrize(
+    ("start_fen", "line", "on", "variation", "path", "causes"),
+    [
+        (_FULL, ["Ra2", "Kd7", "Rb2"], 2, ["9. Rc2"], "6w/v1/6w", (True, True, START_FEN_WRONG)),
+        (_FULL, ["5. Ra2", "Kd7", "Rb2"], 2, ["9. Rc2"], "6w/v1/6w", (True, True, None)),
+        (_FULL, ["Ra2", "Kd7", "6. Rb2"], 2, ["9. Rc2"], "6w/v1/6w", (True, False, None)),
+        (_FULL, ["Ra2"], 0, ["9. Rb2"], "5w/v1/5w", (True, False, START_FEN_WRONG)),
+        (
+            _FULL,
+            ["Ra2", "Kd7", "Rb2"],
+            2,
+            ["Rc2", "9... Kc7"],
+            "6w/v1/6b",
+            (True, True, START_FEN_WRONG),
+        ),
+        (_FULL, ["Ra2", "Kd7", "Rb2"], 2, ["6. Rc2", "9... Kc7"], "6w/v1/6b", (False, True, None)),
+        (_FULL, ["5. Ra2", "Kd7", "Rb2"], 2, ["Rc2", "9... Kc7"], "6w/v1/6b", (True, True, None)),
+        (
+            None,
+            ["e4", "e5", "Bc4", "Bc5", "c3"],
+            3,
+            ["3... d6"],
+            "2b/v1/2b",
+            (True, True, STARTS_LATER),
+        ),
+        (None, ["1. e4", "e5", "Bc4", "Bc5"], 3, ["3... d6"], "2b/v1/2b", (True, True, None)),
+        (None, ["e4", "e5"], 0, ["9. d4"], "1w/v1/1w", (True, False, FIRST_STARTS_LATER)),
+        (ROOKS, ["Ra4", "Kg8"], 0, ["5. Ra3"], "1w/v1/1w", (True, False, COUNT_FROM_ONE)),
+        (
+            ROOKS,
+            ["Ra4", "Kg8", "Kg2"],
+            2,
+            ["Kg1", "9... Kf8"],
+            "2w/v1/2b",
+            (True, True, COUNT_FROM_ONE),
+        ),
+        (
+            ROOKS,
+            ["23... Ra4", "Kg2", "Kg8"],
+            1,
+            ["Kg1", "9... Kg8"],
+            "24w/v1/24b",
+            (True, True, None),
+        ),
+    ],
+)
+def test_build_pgn_names_each_cause_of_a_wrong_number_where_its_condition_holds(
+    start_fen: str | None,
+    line: list[str],
+    on: int,
+    variation: list[str],
+    path: str,
+    causes: tuple[bool, bool, str | None],
+) -> None:
+    moves = move_specs(*line)
+    moves[on]["variations"] = [move_specs(*variation)]
+    spec: GameSpec = {"moves": moves}
+    if start_fen:
+        spec["start_fen"] = start_fen
+    error = _one_error_of(spec)
+    assert error["path"] == path
+    message = error["message"]
+    named, left_out, start = causes
+    assert (VARIATION_WRONG in message) == named
+    assert (VARIATION_RULE in message) == named
+    assert (LEFT_OUT in message) == left_out
+    for text in (START_FEN_WRONG, STARTS_LATER, FIRST_STARTS_LATER, COUNT_FROM_ONE):
+        assert (text in message) == (text == start), text
+    assert (TELL_APART in message) == (named + left_out + (start is not None) > 1)
+
+
+_SPANISH = "r1bqkbnr/pppp1ppp/2n5/1B2p3/4P3/5N2/PPPP1PPP/RNBQK2R b KQkq - {} {}"
+
+
+def test_build_pgn_says_the_causes_are_told_apart_by_the_numbers_of_the_moves_before() -> None:
+    # The variation belongs on b5, not on Be7: its 7. c3 is no number of 6.
+    moves = move_specs("a6", "Ba4", "Nf6", "O-O", "Be7", "Re1", "b5")
+    moves[4]["variations"] = [move_specs("d6", "7. c3")]
+    error = _one_error_of({"start_fen": _SPANISH.format(3, 3), "moves": moves})
+    assert error["path"] == "5b/v1/6w"
+    assert error["message"] == (
+        "the move number 7. before 'c3' is not the move's own, move 6 by White: "
+        f"{VARIATION_WRONG}, or {LEFT_OUT}, or {START_FEN_WRONG}{TELL_APART}. {VARIATION_RULE}"
+    )
+    # With the main line numbered, changing the FEN's number instead is refused at the first move.
+    numbered = move_specs("3... a6", "4. Ba4", "4... Nf6", "5. O-O", "5... Be7")
+    wrong = _one_error_of({"start_fen": _SPANISH.format(3, 4), "moves": numbered})
+    assert (wrong["path"], wrong["move"]) == ("4b", "3... a6")
+    # With the main line numbered the start is not blamed, and the variation builds on b5.
+    moves = move_specs("3... a6", "4. Ba4", "4... Nf6", "5. O-O", "5... Be7", "6. Re1", "6... b5")
+    moves[4]["variations"] = [move_specs("d6", "7. c3")]
+    blamed = _one_error_of({"start_fen": _SPANISH.format(3, 3), "moves": moves})
+    assert VARIATION_WRONG in blamed["message"]
+    assert START_FEN_WRONG not in blamed["message"]
+    moves[6]["variations"], moves[4]["variations"] = moves[4]["variations"], []
+    assert build_pgn({"start_fen": _SPANISH.format(3, 3), "moves": moves})["ok"] is True
+
+
+def test_build_pgn_names_the_moves_before_for_a_game_with_a_move_left_out() -> None:
+    # 2.Nf3 Nc6 is left out, so 3... d6 is Black's second move, not the third.
+    moves = move_specs("e4", "e5", "Bc4", "Bc5", "c3", "Nf6", "d4")
+    moves[3]["variations"] = [move_specs("3... d6")]
+    error = _one_error_of({"moves": moves})
+    assert (error["path"], error["move"]) == ("2b/v1/2b", "3... d6")
+    assert error["message"] == (
+        "the move number 3... before 'd6' is not the move's own, move 2 by Black: "
+        f"{VARIATION_WRONG}, or {LEFT_OUT}, or {STARTS_LATER}{TELL_APART}. {VARIATION_RULE}"
+    )
+    # With the main line numbered, the moves left out show at 3. Bc4.
+    numbered = move_specs("1. e4", "1... e5", "3. Bc4", "3... Bc5", "4. c3", "4... Nf6")
+    assert _one_error_of({"moves": numbered})["move"] == "3. Bc4"
+
+
+def test_build_pgn_names_a_later_start_for_a_move_no_number_before_it_agreed_with() -> None:
+    error = _one_error(move_specs("Nf3", "12... Nc6"))
+    assert error["message"].endswith(f": {LEFT_OUT}, or {STARTS_LATER}{TELL_APART}")
+
+
+def test_build_pgn_gives_no_other_places_for_a_variation_that_carries_its_numbers() -> None:
+    def line(variation: list[str]) -> list[MoveSpec]:
+        moves = move_specs("e4", "e5", "Nf3")
+        moves[1]["variations"] = [move_specs(*variation)]
+        return moves
+
+    plain = _one_error(line(["Nf3"]))
+    assert "this line would be legal" in plain["message"]
+    numbered = _one_error(line(["1... Nf3"]))
+    assert (numbered["path"], numbered["move"]) == ("1b/v1/1b", "1... Nf3")
+    assert "this line would be legal" not in numbered["message"]
+
+
+@pytest.mark.parametrize("number", ["1.", "1"])
+def test_build_pgn_says_a_placement_takes_its_side_from_the_number_when_only_the_other_plays(
+    number: str,
+) -> None:
+    # Only Black has a rook to play Ra4, but the number marks White's move.
+    spec: GameSpec = {"start_fen": BLACK_ROOK, "moves": move_specs(f"{number} Ra4")}
+    error = _one_error_of(spec)
+    assert (error["path"], error["move"]) == ("1w", f"{number} Ra4")
+    assert error["message"] == (
+        f"illegal san: 'Ra4' in {BLACK_ROOK} w - - 0 1; the move number marks White's "
+        "move, and a placement alone takes its side to move from it, but only Black can play "
+        "this move"
+    )
+    black = build_pgn({"start_fen": BLACK_ROOK, "moves": move_specs("1... Ra4")})
+    assert black["ok"] is True, black["errors"]
+
+
+@pytest.mark.parametrize(
+    ("text", "castles"),
+    [
+        ("O - O", "O-O"),
+        ("0 - 0", "O-O"),
+        ("4. 0 - 0", "O-O"),
+        ("O - O - O", "O-O-O"),
+        ("0 - 0 - 0+", "O-O-O+"),
+        ("O - O +", "O-O+"),
+        ("O - O +!", "O-O+!"),
+    ],
+)
+def test_build_pgn_says_to_give_castling_with_spaces_as_o_o_and_names_no_notation(
+    text: str, castles: str
+) -> None:
+    error = _one_error(move_specs("e4", "e5", "Nf3", "Nc6", "Bc4", "Bc5", text))
+    assert (error["path"], error["move"]) == ("4w", text)
+    assert error["message"].endswith(f"; give castling as {castles}")
+    assert "descriptive" not in error["message"]
+
+
+def test_build_pgn_gives_number_errors_and_move_errors_in_the_order_of_their_paths() -> None:
+    result = build_pgn({"moves": move_specs("e4", "Qh4", "3. Nf3")})
+    assert [error["path"] for error in result["errors"]] == ["1b", "2w"]
+
+
+def test_build_pgn_says_to_give_two_moves_in_one_san_apart() -> None:
+    error = _one_error(move_specs("e4", "e5 Nf3"))
+    assert (error["path"], error["move"]) == ("1b", "e5 Nf3")
+    assert error["message"] == (
+        "invalid san: 'e5 Nf3'; moves run together: give the moves apart, each as its own san"
+    )
+    numbered = _one_error(move_specs("e4", "e5", "2. Nf3 Nc6"))
+    assert numbered["message"].endswith(
+        "moves run together: give the moves apart, each as its own san"
+    )
+    assert numbered["move"] == "2. Nf3 Nc6"
+    # Two moves that do not read one after the other are no such mistake.
+    assert ";" not in _one_error(move_specs("e4", "e5 Nf6"))["message"]
+
+
+def test_build_pgn_says_to_give_two_descriptive_moves_in_one_san_apart() -> None:
+    error = _one_error(move_specs("e4", "e5", "Kt - K B 3 Kt - Q B 3"))
+    assert error["message"] == (
+        "invalid san: 'Kt - K B 3 Kt - Q B 3'; moves run together in descriptive notation: "
+        'give the moves apart, each as its own san, with notation "descriptive"'
+    )
+    # Given with a comma between them, they get the same note.
+    commas = _one_error(move_specs("e4", "e5", "Kt - K B 3, Kt - Q B 3"))
+    assert commas["message"] == (
+        "unsupported multi-leg move: 'Kt - K B 3, Kt - Q B 3'; moves run together in descriptive "
+        'notation: give the moves apart, each as its own san, with notation "descriptive"'
+    )
 
 
 def test_build_pgn_reports_an_illegal_move_in_a_variation_and_keeps_the_main_line() -> None:
@@ -227,7 +649,7 @@ def test_build_pgn_saves_a_named_game_and_gives_its_outline_not_its_pgn(store: s
     assert result["outline"] == (
         "{ A hint about the position. } 1. e4 { The best move by test,… } 1... e5 *"
     )
-    assert _movetext((Path(store) / "g.pgn").read_text()) == (
+    assert movetext((Path(store) / "g.pgn").read_text()) == (
         "{ A hint about the position. } 1. e4 { The best move by test, they say. } 1... e5 *"
     )
 
@@ -270,7 +692,7 @@ def test_build_pgn_reads_a_figurine_in_a_variation_or_comment_as_the_main_line_r
     result = build_pgn(spec)
     assert result["ok"] is True, result["errors"]
     assert result["pictures"] == {"aaaaaa": "N"}
-    assert _movetext(result["pgn"]) == (
+    assert movetext(result["pgn"]) == (
         "1. e4 e5 2. Nf3 { Better than 2 Ne2, which blocks the bishop. } ( 2. Ne2 ) 2... Nc6 *"
     )
 
@@ -295,7 +717,7 @@ def test_build_pgn_joins_a_figurine_in_a_comment_to_its_square_on_the_same_line(
     ]
     result = build_pgn({"moves": moves})
     assert result["ok"] is True, result["errors"]
-    assert "{ Or 2 Nf3, developing the N by a move. }" in _movetext(result["pgn"])
+    assert "{ Or 2 Nf3, developing the N by a move. }" in movetext(result["pgn"])
 
 
 def test_build_pgn_reports_a_figurine_in_a_comment_that_no_move_reads() -> None:
@@ -303,6 +725,11 @@ def test_build_pgn_reports_a_figurine_in_a_comment_that_no_move_reads() -> None:
     assert result["ok"] is False
     assert [(e["path"], e["move"]) for e in result["errors"]] == [("1w", "e4")]
     assert "cccccc" in result["errors"][0]["message"]
+
+
+def test_build_pgn_gives_the_move_as_given_in_the_error_of_a_figurine_no_move_reads() -> None:
+    result = build_pgn({"moves": [{"san": "1. e4", "comment": "Not 1 [cccccc]h5 at once."}]})
+    assert [(e["path"], e["move"]) for e in result["errors"]] == [("1w", "1. e4")]
 
 
 @pytest.mark.parametrize(

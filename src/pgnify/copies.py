@@ -215,7 +215,7 @@ def build_pgn(
         if picture not in pictures
     }
     if after is None:
-        notated = chess_tools.read_notation(whole, notation)
+        notated = chess_tools.read_notation(whole, notation, known=known)
     else:
         notated = chess_tools.read_notation(
             whole, notation, chess_tools.SavedPart(record, after, known)
@@ -231,7 +231,7 @@ def build_pgn(
     errors = [_with_pieces(error, pictures, kept, readers) for error in built["errors"]]
     built = chess_tools.with_read_errors(
         {**built, "ok": built["ok"] and not copier.errors, "errors": copier.errors + errors},
-        notated.errors,
+        notated,
     )
     if name is None:
         result = built

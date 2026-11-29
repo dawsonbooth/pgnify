@@ -7,7 +7,17 @@ from typing import Any
 
 import pymupdf
 import pytest
-from support import BLACK_FORK, move_specs, write_text_epub
+from support import (
+    BLACK_FORK,
+    LEFT_OUT,
+    ROOKS,
+    SAVED_COUNT,
+    TELL_APART,
+    VARIATION_WRONG,
+    move_specs,
+    movetext,
+    write_text_epub,
+)
 
 from pgnify import chess_tools, copies
 from pgnify.chess_tools import build_pgn, read_games, write_pgn
@@ -217,6 +227,25 @@ def test_a_placement_alone_with_no_moves_leaves_the_side_to_move_to_the_merged_l
     assert _without(last, "replaced") == _without(result, "replaced")
 
 
+def test_a_placement_alone_takes_its_move_number_from_the_first_moves_number_in_every_build(
+    tmp_path: Path,
+) -> None:
+    def moves() -> list[dict[str, Any]]:
+        return [{"san": "23... Ne2+"}, {"san": "24. Kf1"}]
+
+    parts: list[tuple[Any, dict[str, Any]]] = [
+        ({"start_fen": BLACK_FORK}, {}),
+        ({"moves": moves()}, {"after": "start"}),
+    ]
+    built, result, in_parts, _ = _whole_and_parts(
+        tmp_path, None, ({"start_fen": BLACK_FORK, "moves": moves()}, {}), parts
+    )
+    assert result["ok"] is True, result["errors"]
+    assert f'FEN "{BLACK_FORK} b - - 0 23"' in built.pgn()
+    assert in_parts.pgn() == built.pgn()
+    assert movetext(built.pgn()) == "23... Ne2+ 24. Kf1 *"
+
+
 def test_a_placement_alone_whose_saved_line_both_sides_can_play_keeps_the_side_it_shows(
     tmp_path: Path,
 ) -> None:
@@ -358,6 +387,168 @@ def test_a_path_the_game_does_not_have_is_refused_and_says_what_it_has(
     saved: Games, after: str, says: str
 ) -> None:
     _refused(saved, {"moves": [{"san": "Bb5"}]}, says, after=after)
+
+
+def test_the_pieces_given_decide_the_side_of_a_placement_whose_first_move_has_no_number(
+    tmp_path: Path,
+) -> None:
+    # Black's knight and White's bishop can each go to a4: with a knight given, only Black can.
+    spec: Any = {
+        "start_fen": "4k3/8/8/2n5/8/8/8/3B1K2",
+        "moves": [{"san": "[aaaaaa]a4"}, {"san": "2. Ke2"}],
+    }
+    games = Games(tmp_path)
+    result = games.build(spec, pieces={"aaaaaa": "N"})
+    assert result["ok"] is True, result["errors"]
+    assert '[FEN "4k3/8/8/2n5/8/8/8/3B1K2 b - - 0 1"]' in games.pgn()
+
+
+def test_a_part_whose_numbers_fit_its_place_is_merged_and_a_wrong_after_shows_in_the_numbers(
+    saved: Games,
+) -> None:
+    # After 1...e5 the saved game's next move is 2.Nf3: the part's numbers fit "1b" and not "2b".
+    def part() -> dict[str, Any]:
+        return {"moves": [{"san": "2. Nf3"}, {"san": "2... Nc6"}, {"san": "3. Bb5"}]}
+
+    result = saved.build(part(), after="1b")
+    assert result["ok"] is True, result["errors"]
+    assert movetext(saved.pgn()) == (
+        "1. e4 e5 2. Nf3 { Develops. } ( 2. Nc3 Nc6 ) 2... Nc6 3. Bb5 *"
+    )
+    wrong = saved.build(part(), after="2b")
+    assert wrong["ok"] is False
+    (error,) = wrong["errors"]
+    assert (error["path"], error["move"]) == ("3w", "2. Nf3")
+    assert error["message"] == (
+        "the move number 2. before 'Nf3' is not the move's own, move 3 by White: "
+        f"{LEFT_OUT}, or the part's after, '2b', may name the wrong move, or {SAVED_COUNT}"
+    )
+
+
+def test_a_part_after_start_whose_number_is_wrong_names_its_after_not_a_game_start_it_cannot_change(
+    saved: Games,
+) -> None:
+    result = saved.build({"moves": [{"san": "4. Ba4"}]}, after="start")
+    (error,) = result["errors"]
+    assert (error["path"], error["move"]) == ("1w", "4. Ba4")
+    assert error["message"] == (
+        "the move number 4. before 'Ba4' is not the move's own, move 1 by White: the part's "
+        f"after, 'start', may name the wrong move, or {SAVED_COUNT}"
+    )
+    # A later move of the part names a move left out as well.
+    later = saved.build({"moves": move_specs("e4", "e5", "7. Nf3")}, after="start")
+    (error,) = later["errors"]
+    assert error["message"].endswith(
+        f": {LEFT_OUT}, or the part's after, 'start', may name the wrong move, or {SAVED_COUNT}"
+        f"{TELL_APART}"
+    )
+
+
+@pytest.mark.parametrize(
+    ("first", "arguments", "middle", "last"),
+    [
+        # A game saved from a placement alone, then a part, then a part with a wrong number.
+        pytest.param(
+            {"start_fen": ROOKS, "moves": ["Ra4", "Kg8"]},
+            {},
+            ("Kg2", "1b"),
+            ("24... Kg7", "2w"),
+            id="placement-merged",
+        ),
+        # A placement alone in descriptive notation, which saves a full FEN.
+        pytest.param(
+            {"start_fen": ROOKS, "moves": ["R - R 4", "K - Kt 1"]},
+            {"notation": "descriptive"},
+            None,
+            ("24. K - Kt 2", "1b"),
+            id="descriptive",
+        ),
+        pytest.param(
+            {"start_fen": "r6k/8/8/8/8/8/8/R6K w - - 0 1", "moves": ["Ra4", "Kg8"]},
+            {},
+            None,
+            ("24. Kg2", "1b"),
+            id="full-fen",
+        ),
+    ],
+)
+def test_a_part_with_a_wrong_number_names_its_after_and_the_saved_count_however_it_began(
+    tmp_path: Path,
+    first: dict[str, Any],
+    arguments: dict[str, Any],
+    middle: tuple[str, str] | None,
+    last: tuple[str, str],
+) -> None:
+    games = Games(tmp_path)
+    games.build({**first, "moves": move_specs(*first["moves"])}, **arguments)
+    if middle:
+        assert games.build({"moves": move_specs(middle[0])}, after=middle[1])["ok"] is True
+    text, after = last
+    (error,) = games.build({"moves": move_specs(text)}, after=after, **arguments)["errors"]
+    assert error["message"].endswith(
+        f": {LEFT_OUT}, or the part's after, {after!r}, may name the wrong move, or {SAVED_COUNT}"
+    )
+
+
+@pytest.mark.parametrize(
+    ("start", "first", "later"),
+    [
+        pytest.param({}, ["7. e4"], ["e4", "e5", "7. Nf3"], id="absent"),
+        pytest.param({"start_fen": None}, ["7. e4"], ["e4", "e5", "7. Nf3"], id="null"),
+        pytest.param({"start_fen": "start"}, ["7. e4"], ["e4", "e5", "7. Nf3"], id="start"),
+        pytest.param(
+            {"start_fen": "r6k/8/8/8/8/8/8/R6K w - - 0 1"},
+            ["7. Ra4"],
+            ["Ra4", "Kg8", "7. Kg2"],
+            id="full-fen",
+        ),
+    ],
+)
+def test_a_first_part_on_a_saved_game_without_moves_names_the_saved_count_not_start_fen(
+    tmp_path: Path, start: dict[str, Any], first: list[str], later: list[str]
+) -> None:
+    games = Games(tmp_path)
+    spec = {"headers": {"Event": "Saved"}, "comment": "An introduction.", **start}
+    assert games.build(spec)["ok"] is True
+    (error,) = games.build({"moves": move_specs(*first)}, after="start")["errors"]
+    assert error["message"].endswith(f": {SAVED_COUNT}")
+    (error,) = games.build({"moves": move_specs(*later)}, after="start")["errors"]
+    assert error["message"].endswith(f": {LEFT_OUT}, or {SAVED_COUNT}{TELL_APART}")
+
+
+@pytest.mark.parametrize(
+    ("after", "moves", "path", "causes"),
+    [
+        # Whether a variation is named, a move before it left out, and the after and saved count.
+        ("1b", [("Nf3", ["9. Nc3"])], "2w/v1/2w", (True, True, True)),
+        ("1b", [("2. Nf3", ["9. Nc3"])], "2w/v1/2w", (True, False, False)),
+        ("1b", [("Nf3", ["Nc3", "9... Nc6"])], "2w/v1/2b", (True, True, True)),
+        ("start", [("e4", ["9. d4"])], "1w/v1/1w", (True, False, True)),
+        ("start", [("e4", ["d4", "9... d5"])], "1w/v1/1b", (True, True, True)),
+    ],
+)
+def test_a_part_names_each_cause_of_a_wrong_number_where_its_condition_holds(
+    saved: Games,
+    after: str,
+    moves: list[tuple[str, list[str]]],
+    path: str,
+    causes: tuple[bool, bool, bool],
+) -> None:
+    spec = {"moves": [{"san": san, "variations": [move_specs(*line)]} for san, line in moves]}
+    (error,) = saved.build(spec, after=after)["errors"]
+    assert error["path"] == path
+    named, left_out, after_wrong = causes
+    message = error["message"]
+    assert (VARIATION_WRONG in message) == named
+    assert (LEFT_OUT in message) == left_out
+    assert ("the part's after" in message) == after_wrong
+    assert (SAVED_COUNT in message) == after_wrong
+
+
+def test_a_part_that_is_not_the_saved_continuation_quotes_the_move_as_the_part_gave_it(
+    saved: Games,
+) -> None:
+    _refused(saved, {"moves": [{"san": "2. Bc4"}]}, "at 2w, not '2. Bc4'", after="1b")
 
 
 @pytest.mark.parametrize("after", ["12", "3x", "", "2w/v1"])

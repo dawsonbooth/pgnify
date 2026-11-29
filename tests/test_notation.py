@@ -8,7 +8,7 @@ from typing import Any
 
 import chess
 import pytest
-from support import BLACK_FORK, write_text_epub
+from support import BLACK_FORK, BLACK_ROOK, ROOKS, write_text_epub
 
 from pgnify import chess_tools, copies
 from pgnify.chess_tools import build_pgn, read_games, validate_moves
@@ -259,6 +259,152 @@ def test_validate_moves_reads_a_list_item_by_item_and_gives_what_it_read_from() 
     assert result["final_fen"] == ruy
 
 
+def test_build_pgn_reads_a_printed_move_that_begins_with_its_number() -> None:
+    numbered = ["1. P - K 4", "1... P - K 4", "2. Kt - K B 3", "2... Kt - Q B 3", "3. B - Kt 5"]
+    result = build_pgn({"moves": [{"san": text} for text in numbered]}, notation=DESCRIPTIVE)
+    assert result["ok"] is True, result["errors"]
+    assert _sans(result["pgn"]) == RUY_SAN
+    wrong = build_pgn({"moves": [{"san": "1... P - K 4"}]}, notation=DESCRIPTIVE)
+    (error,) = wrong["errors"]
+    assert (error["path"], error["move"]) == ("1w", "1... P - K 4")
+    assert error["message"] == (
+        "the move number 1... before 'P - K 4' marks Black's move, as a run of periods or \"…\" "
+        "does, and the move's own is move 1 by White: moves before it may be left out, or the "
+        "game starts from a later position, which start_fen gives"
+    )
+
+
+def test_validate_moves_without_notation_says_when_a_row_item_reads_as_descriptive() -> None:
+    result = validate_moves("start", ["1. e4", "1... e5", "2. Kt - K B 3 Kt - Q B 3"])
+    assert result["error"]["message"] == (
+        "invalid san: 'Kt'; '2. Kt - K B 3 Kt - Q B 3' reads as descriptive notation, as Nf3 "
+        'Nc6: give notation "descriptive", or give Nf3 Nc6'
+    )
+
+
+def test_build_pgn_with_notation_reads_a_number_that_marks_black_however_it_is_printed() -> None:
+    for printed in ("1... P - K 4", "1. ........ P - K 4", "1. . . P - K 4", "1 \u2026 P - K 4"):
+        result = build_pgn({"moves": [{"san": "P - K 4"}, {"san": printed}]}, notation=DESCRIPTIVE)
+        assert result["ok"] is True, (printed, result["errors"])
+        assert _sans(result["pgn"]) == ["e4", "e5"]
+    # From move 7, Black's knight takes the knight on e4.
+    fen = "4k3/8/5n2/8/4N3/8/8/4K3 b - - 0 7"
+    for printed in ("7. ........ Kt \u00d7 Kt", "7 \u2026 Kt x Kt"):
+        result = build_pgn({"start_fen": fen, "moves": [{"san": printed}]}, notation=DESCRIPTIVE)
+        assert result["ok"] is True, (printed, result["errors"])
+        assert _sans(result["pgn"]) == ["Nxe4"]
+    wrong = build_pgn({"moves": [{"san": "1. ........ P - K 4"}]}, notation=DESCRIPTIVE)
+    assert wrong["errors"][0]["message"].startswith(
+        "the move number 1. ........ before 'P - K 4' marks Black's move, as a run of periods "
+        'or "…" does, and the move\'s own is move 1 by White: '
+    )
+
+
+# 1.d4 d5 2.Nc3 Nc6 3.Bf4 Bf5 4.Qd2 Qd7, after which White can castle long, and 1.e4 e5 2.Nf3 Nc6
+# 3.Bc4 Bc5, after which White can castle short, as a book prints them.
+TO_CASTLE_LONG = [
+    "P - Q 4",
+    "P - Q 4",
+    "Kt - Q B 3",
+    "Kt - Q B 3",
+    "B - K B 4",
+    "B - K B 4",
+    "Q - Q 2",
+    "Q - Q 2",
+]
+TO_CASTLE_SHORT = ["P - K 4", "P - K 4", "Kt - K B 3", "Kt - Q B 3", "B - B 4", "B - B 4"]
+
+
+@pytest.mark.parametrize("printed", ["0 - 0 - 0", "0 -0 -0", "0 \u2014 0 \u2014 0"])
+def test_long_castling_printed_with_zeros_is_no_move_number(printed: str) -> None:
+    result = build_pgn(
+        {"moves": [{"san": text} for text in [*TO_CASTLE_LONG, printed]]}, notation=DESCRIPTIVE
+    )
+    assert result["ok"] is True, result["errors"]
+    assert _sans(result["pgn"])[-1] == "O-O-O"
+
+
+@pytest.mark.parametrize("printed", ["0 - 0", "0 -0", "0 \u2014 0", "0 - 0 ch"])
+def test_short_castling_printed_with_zeros_is_no_move_number(printed: str) -> None:
+    result = build_pgn(
+        {"moves": [{"san": text} for text in [*TO_CASTLE_SHORT, printed]]}, notation=DESCRIPTIVE
+    )
+    assert result["ok"] is True, result["errors"]
+    assert _sans(result["pgn"])[-1] == "O-O"
+
+
+def test_a_move_keeps_its_number_where_it_is_printed_or_refused() -> None:
+    read = build_pgn({"moves": [{"san": "1. P K 4"}]}, notation=DESCRIPTIVE)
+    assert read["ok"] is True, read["errors"]
+    assert read["readings"][0]["printed"] == "1. P K 4"
+    refused = build_pgn({"moves": [{"san": "1. P - K 9"}]}, notation=DESCRIPTIVE)
+    (error,) = refused["errors"]
+    assert error["move"] == "1. P - K 9"
+
+
+def test_a_variation_refused_for_its_number_gets_no_second_error_from_notation() -> None:
+    moves: Any = [
+        {"san": "1. P - K 4"},
+        {"san": "1... P - K 4", "variations": [[{"san": "2. P - Q 4"}]]},
+        {"san": "2. Kt - K B 3"},
+    ]
+    (error,) = build_pgn({"moves": moves}, notation=DESCRIPTIVE)["errors"]
+    assert (error["path"], error["move"]) == ("1b/v1/1b", "2. P - Q 4")
+    assert error["message"].startswith(
+        "the move number 2. before 'P - Q 4' is not the move's own, move 1 by Black: "
+        "the variation may be on the wrong move. A variation replaces the move"
+    )
+
+
+def test_read_errors_come_in_the_order_of_their_paths() -> None:
+    moves: Any = [
+        {"san": "P - K 4"},
+        {"san": "P - K 4", "variations": [[{"san": "P - K 9"}]]},
+        {"san": "Kt - K B 3"},
+        {"san": "5. P - Q 4"},
+    ]
+    result = build_pgn({"moves": moves}, notation=DESCRIPTIVE)
+    assert [error["path"] for error in result["errors"]] == ["1b/v1/1b", "2b"]
+
+
+def test_a_variation_whose_number_marks_the_side_of_another_move_is_refused_in_notation() -> None:
+    moves: Any = [
+        *({"san": text} for text in RUY[:3]),
+        {"san": "P - Q 3", "variations": [[{"san": "2 Kt - Q B 3"}]]},
+    ]
+    result = build_pgn({"moves": moves}, notation=DESCRIPTIVE)
+    (error,) = result["errors"]
+    assert (error["path"], error["move"]) == ("2b/v1/2b", "2 Kt - Q B 3")
+    assert error["message"].startswith(
+        "the move number 2 before 'Kt - Q B 3' marks White's move, as a number with one period "
+        "or none does, and the move's own is move 2 by Black: "
+    )
+    assert "the variation may be on the wrong move" in error["message"]
+
+
+@pytest.mark.parametrize("number", ["1.", "1"])
+def test_a_placement_says_it_takes_its_side_from_the_number_when_only_the_other_reads_in_notation(
+    number: str,
+) -> None:
+    # Black's rook reads R - R 4 as a5 and White has no rook, but the number marks White's move.
+    spec: Any = {"start_fen": BLACK_ROOK, "moves": [{"san": f"{number} R - R 4"}]}
+    (error,) = build_pgn(spec, notation=DESCRIPTIVE)["errors"]
+    assert (error["path"], error["move"]) == ("1w", f"{number} R - R 4")
+    assert error["message"].endswith(
+        "; the move number marks White's move, and a placement alone takes its side to move from "
+        "it, but only Black can play this move"
+    )
+
+
+def test_a_placement_takes_its_move_number_from_its_first_move_in_notation() -> None:
+    # Either rook can go to a4 (a5, as Black counts).
+    moves: Any = [{"san": "23... R - R 5"}, {"san": "24. K - Kt 2"}]
+    result = build_pgn({"start_fen": ROOKS, "moves": moves}, notation=DESCRIPTIVE)
+    assert result["ok"] is True, result["errors"]
+    assert f'[FEN "{ROOKS} b - - 0 23"]' in result["pgn"]
+    assert _sans(result["pgn"]) == ["Ra4", "Kg2"]
+
+
 def test_validate_moves_reads_a_row_with_its_number_as_an_item() -> None:
     rows = ["1. P - K 4   P - K 4", "2. Kt - K B 3   Kt - Q B 3", "3. B - Kt 5"]
     result = validate_moves("start", rows, notation=DESCRIPTIVE)
@@ -495,6 +641,13 @@ def test_neither_side_reading_a_placements_main_line_is_said_at_the_first_error(
     (error,) = build_pgn(varied, notation=DESCRIPTIVE)["errors"]
     assert error["path"] == "1b/v1/1b"
     assert "neither side" not in error["message"]
+    # The note goes to the first error in the game's order, not to the first the reading found.
+    numbered = {"san": line[1], "variations": [[{"san": "3. K - B 2"}]]}
+    both: Any = {"start_fen": BLACK_FORK, "moves": [{"san": line[0]}, numbered, {"san": line[2]}]}
+    first_error, second_error = build_pgn(both, notation=DESCRIPTIVE)["errors"]
+    assert (first_error["path"], second_error["path"]) == ("1w", "1b/v1/1b")
+    assert "neither side" in first_error["message"]
+    assert "neither side" not in second_error["message"]
 
 
 # A part
