@@ -102,6 +102,8 @@ The model gets the text in one of three ways:
 
 The plugin holds only the skill and registers no server, so users choose the books and output folders themselves. `tests/test_instructions.py` checks that all three give the same text.
 
+The plugin's manifest and its marketplace entry set no version, so Claude Code versions the plugin by commit, and `claude plugin update` installs the latest skill. With a version set, Claude Code would install nothing new until the version changed. `tests/test_packaging.py` checks that neither sets one.
+
 ## Checking and reporting
 
 `pgnify check FILE.pgn [--book BOOK]` checks one PGN file, against its book when it is given. `pgnify report DIR [--images] [--coverage PAGES]` checks each PGN file at the top of an output folder, and each file in a subfolder that `outputs.json` records, against the book it records for it. The report also reads pgnify's own records and log, for files inside the folder; it takes tool errors outside the PGN files only from the folder's `.pgnify/` log, since pgnify's own log holds every session without `--out`. The report quotes the model's notes, adds for each book what the server's log shows across the PGN files written from it, and writes `report.md` and `report.json` into the folder. With `--images`, it also saves, for each doubtful game, the book's picture beside a drawing of the game's start.

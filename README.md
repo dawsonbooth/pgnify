@@ -31,7 +31,7 @@ Without the diagram reader or its weights, the other tools still work, and `read
 
 To read a scanned page as text, for an assistant whose model cannot see pictures, install [Tesseract](https://github.com/tesseract-ocr/tesseract), an OCR program that runs on your computer: `brew install tesseract` on macOS, `sudo apt install tesseract-ocr` on Debian or Ubuntu, or the [UB Mannheim installer](https://github.com/UB-Mannheim/tesseract/wiki) on Windows. pgnify runs it when the assistant asks for OCR, and says how to install it when it is missing.
 
-To update pgnify, run `uv tool upgrade pgnify`. It installs the repository's latest version, with the diagram reader if you installed it.
+To update pgnify, run `uv tool upgrade pgnify`. It installs the repository's latest version, with the diagram reader if you installed it. If you use pgnify's Claude Code plugin, update it too, as [Give it the instructions](#give-it-the-instructions) shows.
 
 ## Connect it to your assistant
 
@@ -122,7 +122,7 @@ The conversion instructions are one text, and your assistant can get them in thr
   /plugin install pgnify@pgnify
   ```
 
-  The plugin holds only the skill, `pgnify-convert`. It does not register the server: register it as [Connect it to your assistant](#connect-it-to-your-assistant) shows. For another assistant that reads skills, copy this repository's `plugin/skills/pgnify-convert/` into its skills folder.
+  The plugin holds only the skill, `pgnify-convert`. It does not register the server: register it as [Connect it to your assistant](#connect-it-to-your-assistant) shows. Update the plugin when you update pgnify: in a terminal, run `claude plugin marketplace update pgnify`, then `claude plugin update pgnify@pgnify`, and restart Claude Code. For another assistant that reads skills, copy this repository's `plugin/skills/pgnify-convert/` into its skills folder.
 - **As plain text**: `pgnify instructions` prints them, to paste into any assistant.
 
 Then ask for the part you want, for instance: "Convert Chapter 5 of Workbook.epub, the rook forks with their solutions, into PGN." You can also ask for an output convention, such as one game for each exercise with its solution's moves, or a numbering for the Round tag. Without one, the assistant follows the book's structure and says in its notes which convention it chose.
