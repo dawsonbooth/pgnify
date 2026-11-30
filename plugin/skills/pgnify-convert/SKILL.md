@@ -15,7 +15,7 @@ Work as a transcriber does: copy the book as you read it, and correct only what 
 
 1. Find the pages of the part you are asked for, with doc_info and doc_search, and read them in order with doc_text. Read a scanned book as Scanned books, below, says.
 2. Build each game as you read it, a part at a time, rather than planning the whole game first: its first part with build_pgn and a name, and each later part with the same name and after, the path of the move where the last part ended, as "12b".
-   - In an EPUB, copy the book's words into comments with build_pgn rather than writing them again, and copy its moves the same way, with copy in place of san. Give a move as text, as the book prints it, only where you cannot copy it, and correct a misprinted move as Copying the book's text says, with the copy's fix where you copy it.
+   - In an EPUB, copy the book's words into comments with build_pgn rather than writing them again, and copy its moves the same way where it sets them apart from its prose, with copy in place of san. Type as printed a move the book gives in its prose, such as a note's, and correct a misprinted move as Copying the book's text says, with the copy's fix where you copy it.
    - Where the book prints its moves in descriptive notation, give each move as the book prints it, with notation "descriptive": build_pgn reads each move, copied or typed, and validate_moves each typed one, as the legal move it means.
 3. Check each line with validate_moves against the book's next diagram, where there is one.
 4. Audit each section, and the whole part, as Before you call it complete says.

@@ -105,8 +105,15 @@ def test_the_instructions_write_the_whole_part_at_the_end() -> None:
     assert "Then write the whole part with write_pgn, all its games by name" in instructions.text()
 
 
-def test_the_instructions_copy_an_epubs_moves() -> None:
-    assert "copy its moves the same way, with copy in place of san" in instructions.text()
+# A model told to type a move only where it could not copy one kept trying to copy moves out of a
+# note's sentences.
+def test_the_instructions_copy_the_moves_set_apart_and_type_those_in_prose() -> None:
+    text = instructions.text()
+    assert (
+        "copy its moves the same way where it sets them apart from its prose, "
+        "with copy in place of san" in text
+    )
+    assert "Type as printed a move the book gives in its prose, such as a note's" in text
 
 
 def test_the_instructions_give_descriptive_moves_to_the_tools_as_printed() -> None:
