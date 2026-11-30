@@ -131,17 +131,21 @@ def validate_moves(
     notation, such as "P - K 4", "Kt x B ch" and "Castles". Give the moves as the book prints them,
     with their numbers, as a string or as a list, each item a move or a row of moves; pgnify reads
     each as the one legal move it means. Two moves the layout runs together, as "10. P \u00d7 PP
-    \u00d7 P", are split where exactly one split gives moves by their form alone. A move that
-    reads as no legal move, or as more than one, is an error with the legal moves, and with
-    candidates when several fit or when a wing fits none: give that move in SAN, as a list item of
-    its own. A piece named by its wing, as "K Kt" or "Q R", is the one that stood on that wing
-    where the moves began: give a game's moves from its start or from its diagram, since from a
-    position in the middle of a game such a name is read by where the pieces stand in it.
+    \u00d7 P", are split where exactly one split gives moves by their form alone. When a move fits
+    several legal moves, pgnify tries the next move after each of those that agree with the printed
+    marks; the next move is the move given after the one that fits several, which for a list
+    item's last move is the first move of the next item. If the next move can be played after
+    exactly one of them, that one is the move, and a note names the moves that fit and the next
+    move. A move that still reads as more than one, or as no legal move, is an error with the legal
+    moves, and with candidates when several fit or when a wing fits none: give that move in SAN, as
+    a list item of its own. A piece named by its wing, as "K Kt" or "Q R", is the one that stood on
+    that wing where the moves began: give a game's moves from its start or from its diagram, since
+    from a position in the middle of a game such a name is read by where the pieces stand in it.
 
     Returns ok; start_fen, the position replayed from, in full; side_to_move, "w" or "b", and
     side_to_move_basis: "given" by the FEN, "notation", "deduced" or "assumed"; plies, each with
-    its SAN and the FEN after it and, with notation, its printed text and notes: a mark that
-    settled which move was meant, a mark the position contradicts, or a hyphen left out;
+    its SAN and the FEN after it and, with notation, its printed text and notes: a mark or the next
+    move that settled which move was meant, a mark the position contradicts, or a hyphen left out;
     final_fen, the position reached; error, null when every move replays, else the index of the
     first move that does not, the move, why, and the legal moves there in SAN and, with notation,
     the candidates, the moves in SAN that fit; and pictures, when the line gives any, each picture
@@ -477,8 +481,8 @@ def _validate_descriptive(start: str, moves: list[str] | str) -> dict[str, Any]:
         "final_fen": start_fen,
         "error": None,
     }
-    for item in items:
-        for reading in _read_item(board, item):
+    for index, item in enumerate(items):
+        for reading in _read_item(board, item, following=_next_item(items, index + 1)):
             if reading.move is None:
                 error = _unread(board, reading)
                 if neither:
@@ -519,14 +523,19 @@ def _start_descriptive(start: str, items: list[str]) -> tuple[chess.Board, str, 
 
 def _reading_sides(board: chess.Board, items: list[str]) -> list[chess.Color]:
     """The sides to move from which every item reads and plays on the board, as printed moves or
-    as SAN with its numbers and marks left unchecked, so that a wrong mark decides nothing."""
-    sides = []
-    for side in (chess.WHITE, chess.BLACK):
-        played = board.copy()
-        played.turn = side
-        if played.is_valid() and _plays_items(played, items):
-            sides.append(side)
-    return sides
+    as SAN with its numbers and marks left unchecked, so that a wrong mark decides nothing. A move
+    that fits several is settled by the next move only where no side reads without it, so that a
+    line that reads for one side keeps that side."""
+    for try_next in (False, True):
+        sides = []
+        for side in (chess.WHITE, chess.BLACK):
+            played = board.copy()
+            played.turn = side
+            if played.is_valid() and _plays_items(played, items, try_next):
+                sides.append(side)
+        if sides:
+            return sides
+    return []
 
 
 def _place(board: chess.Board, items: list[str]) -> list[chess.Color]:
@@ -537,9 +546,13 @@ def _place(board: chess.Board, items: list[str]) -> list[chess.Color]:
     return sides
 
 
-def _plays_items(board: chess.Board, items: list[str]) -> bool:
-    for item in items:
-        for reading in _read_item(board, item, strict=False):
+def _plays_items(board: chess.Board, items: list[str], try_next: bool) -> bool:
+    """Whether every item reads and plays on the board, unchecked as _reading_sides says; without
+    try_next, no move is settled by the next move."""
+    for index, item in enumerate(items):
+        following = _next_item(items, index + 1, strict=False)
+        readings = _read_item(board, item, strict=False, following=following, try_next=try_next)
+        for reading in readings:
             if reading.move is None:
                 return False
             board.push(reading.move)
@@ -571,18 +584,41 @@ def _annotated(reading: descriptive.Reading) -> descriptive.Reading:
     return reading
 
 
-def _read_item(board: chess.Board, item: str, strict: bool = True) -> list[descriptive.Reading]:
+def _read_item(
+    board: chess.Board,
+    item: str,
+    strict: bool = True,
+    following: descriptive.Next | None = None,
+    try_next: bool = True,
+) -> list[descriptive.Reading]:
     """The moves of one item of a line in descriptive notation, a move or a row with its number,
     each read on the board the moves before it make; the board is not changed. An item of SAN
     moves reads as SAN, which is tried first. Reading stops at the first move that does not
     read. Not strict, the side a SAN move's number marks and its capture, check and mate marks
-    are not checked."""
+    are not checked. A move that fits several legal moves is settled by the next move, the item's
+    own or, for its last, following; without try_next, by none."""
     if refusal := _picture_refusal(item):
         return [refusal]
     readings = _san_readings(board, item, strict)
     if readings is None:
-        readings = [_annotated(reading) for reading in descriptive.read_line(board, item)]
+        readings = [
+            _annotated(reading)
+            for reading in descriptive.read_line(board, item, following, try_next)
+        ]
     return readings
+
+
+def _next_item(items: list[str], start: int, strict: bool = True) -> descriptive.Next:
+    """The next move after items[start - 1]: on a board, the first move of the first item from
+    start that has one, read as _read_item reads it with no move after it; None if none has."""
+
+    def read(board: chess.Board) -> descriptive.Reading | None:
+        for item in items[start:]:
+            if readings := _read_item(board, item, strict, try_next=False):
+                return readings[0]
+        return None
+
+    return read
 
 
 def _san_readings(board: chess.Board, item: str, strict: bool) -> list[descriptive.Reading] | None:
@@ -1048,12 +1084,15 @@ def _sanlike(san: str) -> bool:
     return bool(chess.SAN_REGEX.match(san) or descriptive.O_O.fullmatch(san.rstrip("+#")))
 
 
-def _read_notation_move(board: chess.Board, text: str) -> descriptive.Reading:
+def _read_notation_move(
+    board: chess.Board, text: str, following: descriptive.Next | None = None
+) -> descriptive.Reading:
     """The move that text gives on the board, which carries its move stack, as the reader reads
     it: its san is SAN, and the printed "!" or "?" is its annotation. Text with the shape of SAN
     is SAN: it has its move if it is legal and is otherwise left for the build's own checks, which
     say why a SAN move is refused. A reading with an error for any other text that is no one
-    move."""
+    move. following: the next move of its line, which settles it if it fits several legal
+    moves."""
     if refusal := _picture_refusal(text):
         return refusal
     san = _split_suffix(text)[0]
@@ -1062,7 +1101,7 @@ def _read_notation_move(board: chess.Board, text: str) -> descriptive.Reading:
             return descriptive.Reading(text, san=text, move=_parse(board, san, marks=False))
         except ValueError:
             return descriptive.Reading(text, san=text)
-    reading = descriptive.read_move(board, text)
+    reading = descriptive.read_move(board, text, following)
     if reading.error is not None and not reading.candidates:
         moves, why = descriptive.split_moves(text)
         if len(moves) > 1 and why is None:
@@ -1293,13 +1332,15 @@ def _read_moves(
     their paths. A variation is read from the board before the move it replaces. replaces: line is
     a variation. A move that does not read is added to errors, and the line from that move is left
     out; a move that reads with notes is added to readings. A move with the shape of SAN that is
-    not legal ends the line unrecorded, since the build refuses it in SAN's words."""
+    not legal ends the line unrecorded, since the build refuses it in SAN's words. A move that fits
+    several legal moves is settled by the next move of its line, if it has one."""
     board = board.copy()
     for index, move_spec in enumerate(line):
         path = f"{prefix}{_move_path(board, 0)}"
         text = move_spec["san"]
         printed = _printed(text)
-        read = _read_notation_move(board, text)
+        following = _next_move(line[index + 1]["san"]) if index + 1 < len(line) else None
+        read = _read_notation_move(board, text, following)
         if read.error is not None:
             error = _unread(board, read)
             if error["move"] == text:
@@ -1325,6 +1366,12 @@ def _read_moves(
         for number, variation in enumerate(move_spec.get("variations", []), start=1):
             _read_moves(board, variation, f"{path}/v{number}/", errors, readings, replaces=True)
         board.push(read.move)
+
+
+def _next_move(text: str) -> descriptive.Next:
+    """The next move of a spec's line, given its text: read as _read_notation_move reads it, with
+    no move after it."""
+    return lambda board: _read_notation_move(board, text)
 
 
 def _start_of(
@@ -1469,7 +1516,8 @@ def build_pgn(
 ) -> dict[str, Any]:
     """Build one PGN game from a structured spec, checking every move.
 
-    spec: headers (Event, Round, Annotator, ...); start_fen, which adds SetUp and FEN, a placement
+    spec: headers (Event, Round, Annotator, ...; Date in PGN form, YYYY.MM.DD, with ? for each digit
+    not known, as "1924.??.??" for a year alone); start_fen, which adds SetUp and FEN, a placement
     alone taking its side to move and its move number from the number of the main line's first
     move, where that move carries one, else its side as validate_moves deduces it from the main
     line; comment, before the first move, alone for a text-only game; moves, the main line, each
@@ -1494,12 +1542,15 @@ def build_pgn(
     notation, optional: "descriptive" for a book that prints its moves in English descriptive
     notation. Give each move's san as the book prints it, as "Kt x B ch": pgnify reads it as the
     one legal move it means and builds the game in SAN. A printed ! or ? becomes its NAG. Give two
-    moves the layout runs together as two moves. A move that reads as no legal move, or as more
-    than one, is an error with its path, and with candidates when several fit or when a wing fits
-    none; give that move in SAN. A piece named by its wing, as "K Kt", is the one that stood on
-    that wing where the game began, so build a game from its start or its diagram, whole or in
-    parts with after; a start_fen from the middle of a game names pieces by where they stand in
-    it.
+    moves the layout runs together as two moves. When a move fits several legal moves, pgnify tries
+    the next move of the same line after each of those that agree with the printed marks; in a
+    variation, that is the variation's next move, never the main line's. If the next move can be
+    played after exactly one of them, that one is the move, and its entry in readings notes the
+    moves that fit and the next move. A move that still reads as more than one, or as no legal move,
+    is an error with its path, and with candidates when several fit or when a wing fits none; give
+    that move in SAN. A piece named by its wing, as "K Kt", is the one that stood on that wing where
+    the game began, so build a game from its start or its diagram, whole or in parts with after; a
+    start_fen from the middle of a game names pieces by where they stand in it.
 
     A piece the book prints as a picture is given by the picture's id as doc_text marks it, in
     place of the piece's letter, in a san or a comment: "[0ebed3]c3", not by a letter worked out

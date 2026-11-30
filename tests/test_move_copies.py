@@ -718,3 +718,33 @@ def test_the_moves_of_a_copy_with_a_fix_count_as_typed(book: Path, tmp_path: Pat
     assert result["outline"] == "1. e4 d5 2. c4 e6 *"
     written = write_pgn(path=str(tmp_path / "out.pgn"), names=["a"], store=store)
     assert written["copied_counts"] == [{"name": "a", "copied": 2, "moves": 4}]
+
+
+# "Q x P ch" fits three moves here, and "K - K 3" can be played after only one of them.
+THREE_CAPTURES = "3n4/ppq2pp1/2p2k2/4p1p1/1PP1Q3/4PN1P/P4PP1/6K1 w - - 0 24"
+
+
+def test_a_copied_move_that_fits_several_is_settled_by_the_next_move_of_a_copy(
+    tmp_path: Path,
+) -> None:
+    book = _book(tmp_path, "24. P - K R 4", "P x P", "25. Q x P ch", "K - K 3")
+    for moves in (
+        [_copied({"paragraph": [1, 4]})],
+        [_copied({"paragraph": [1, 3]}), _copied({"paragraph": 4})],
+        [_copied({"paragraph": [1, 3]}), {"san": "K - K 3"}],
+    ):
+        result = _built(book, {"start_fen": THREE_CAPTURES, "moves": moves}, notation="descriptive")
+        assert result["ok"], result["errors"]
+        assert _moves(result) == "24. h4 gxh4 25. Qxh4+ Ke6 *"
+        (reading,) = result["readings"]
+        assert (reading["path"], reading["san"]) == ("25w", "Qxh4+")
+        assert "it can be played only after Qxh4+" in reading["notes"][0]
+
+
+def test_a_copy_ending_on_a_move_that_fits_several_is_refused(tmp_path: Path) -> None:
+    book = _book(tmp_path, "24. P - K R 4", "P x P", "25. Q x P ch", "K - K 3")
+    moves = [_copied({"paragraph": [1, 3]})]
+    result = _built(book, {"start_fen": THREE_CAPTURES, "moves": moves}, notation="descriptive")
+    assert not result["ok"]
+    (error,) = result["errors"]
+    assert (error["path"], error["candidates"]) == ("25w", ["Qxc6+", "Qxe5+", "Qxh4+"])

@@ -1,9 +1,10 @@
 """Moves printed in English descriptive notation, read as the legal move they mean.
 
 A move such as "Kt x B P" or "Q R - Q 1" names a piece and a square by the mover's own side of the
-board. This module reads the printed text into a pattern and tests each legal move against it:
-one fit gives the move in SAN, none or several give an error that says so. Legality in the
-position decides which move a printed move is.
+board. This module reads the printed text into a pattern and tests each legal move against it.
+One fit gives the move in SAN; several are narrowed by the printed marks and then by the next
+move; none, or several left, give an error that says so. Legality in the position decides which
+move a printed move is.
 
 A caller passes a board that carries its move stack: a qualified piece ("K Kt", "Q R") is named
 by the wing it stood on where the board's moves began, which is read from that stack."""
@@ -46,6 +47,8 @@ _LONGEST_QUOTE = 60
 _NOT_A_MOVE = "not a move in English descriptive notation"
 # The error of a move that fits no legal move.
 NO_FIT = "no legal move fits"
+# The error of a move that fits more than one.
+SEVERAL_FIT = "more than one legal move fits"
 # A word that ends a game's moves.
 RESULT = re.compile(r"\b(?:Resigns|Draws?|Wins)\b\.?")
 # A mark or annotation with more of a move after it; a mark may only end a move.
@@ -137,11 +140,22 @@ class _Step:
     unhyphenated: bool = False
 
 
+# The next move of a line: given the board after the move it follows, its reading, or None if the
+# line has no next move. It can settle a move that fits several.
+Next = Callable[[chess.Board], Reading | None]
+
+
+def playable(reading: Reading) -> bool:
+    """Whether a reading is of a move that can be played: it has its move, or more than one legal
+    move fits it."""
+    return reading.move is not None or reading.error == SEVERAL_FIT
+
+
 class _UnreadableError(ValueError):
     pass
 
 
-def read_move(board: chess.Board, text: str) -> Reading:
+def read_move(board: chess.Board, text: str, following: Next | None = None) -> Reading:
     """Read one move, as the side to move prints it, on a board. The board is not changed.
 
     A piece's qualifier ("K Kt", "Q R") names the piece by the wing it stood on where the board's
@@ -151,10 +165,14 @@ def read_move(board: chess.Board, text: str) -> Reading:
     square the piece stands on, counted from the mover's side. A printed promotion piece is part
     of the move. When more than one legal move fits, a printed "e. p.", check, dis. ch, dbl. ch or
     mate that leaves exactly one of them settles it, and the notes say so; a mark that leaves none
-    or several of them changes nothing. A mark the position contradicts is left in notes, and so
-    is a missing hyphen, as in "P K 4". From a board whose moves began elsewhere than the initial
-    position, a wing qualifier that fits no move is dropped to list the moves that fit without
-    it, as candidates of the error."""
+    or several of them changes nothing. Where marks leave several, following, the next move,
+    decides: each move that agrees with every printed mark is tried, and if the next move can be
+    played after exactly one of them, that is the move; the notes name the moves that fit and the
+    next move. If no move agrees with the marks, or the next move can be played after none or after
+    several, or there is no next move, the error lists the moves that fit. A mark the position
+    contradicts is left in notes, and so is a missing hyphen, as in "P K 4". From a board whose
+    moves began elsewhere than the initial position, a wing qualifier that fits no move is dropped
+    to list the moves that fit without it, as candidates of the error."""
     try:
         core, marks = _split_marks(text)
         pattern = _pattern(core)
@@ -181,19 +199,23 @@ def read_move(board: chess.Board, text: str) -> Reading:
                 )
         return Reading(text, error=NO_FIT)
     sans = tuple(sorted({board.san(move) for move in found}))
+    if len(found) > 1 and following is not None:
+        found, settled = _settled_by_next(board, found, marks, following)
     if len(found) > 1:
-        return Reading(text, error="more than one legal move fits", candidates=sans)
+        return Reading(text, error=SEVERAL_FIT, candidates=sans)
     move = found[0]
     return Reading(
         text,
-        san=sans[0],
+        san=board.san(move),
         move=move,
         notes=(*settled, *_notes(board, move, marks), *_hyphen_notes(pattern)),
         annotation=marks.annotation,
     )
 
 
-def read_line(board: chess.Board, text: str) -> list[Reading]:
+def read_line(
+    board: chess.Board, text: str, following: Next | None = None, try_next: bool = True
+) -> list[Reading]:
     """Read a printed line of moves from a board, each on the board the moves before it make.
 
     Moves are numbered or not, as "1 R - R 7, K - Kt 1; 2 K - Kt 2." and "3... K - Kt 5"; a comma
@@ -204,31 +226,60 @@ def read_line(board: chess.Board, text: str) -> list[Reading]:
     more than one way: then it is refused, naming the splits. A row splits at spaces and between
     any two characters, as a table's cells run together in "10. P x PP x P"; it is read when
     exactly one way of splitting it gives moves by their form alone, never by legality.
-    "Resigns", "Draw" and "Wins" end a row's moves. The board, with its move stack, is not
-    changed. Reading stops at the first move that does not read."""
+    "Resigns", "Draw" and "Wins" end a row's moves. A move that fits several legal moves is read
+    as read_move reads it, with the next move of the line as following; the line's last move has
+    the following given, if any. Without try_next, no move is settled by the next move. The board,
+    with its move stack, is not changed. Reading stops at the first move that does not read."""
     board = board.copy()
+    entries = _entries(text)
     readings: list[Reading] = []
-    for row in split_line(text):
-        marked = _split_number(row.number)[0]
-        for move_text in row.moves:
-            if row.error is not None:
-                reading = Reading(move_text, error=row.error)
-            elif marked is not None and marked != board.turn:
-                reading = Reading(
-                    move_text,
-                    error=(
-                        f"the move number marks {chess.COLOR_NAMES[marked].capitalize()}'s "
-                        f"move, but {chess.COLOR_NAMES[board.turn].capitalize()} is to move"
-                    ),
-                )
-            else:
-                reading = read_move(board, move_text)
-            readings.append(reading)
-            if reading.move is None:
-                return readings
-            marked = None
-            board.push(reading.move)
+    for index, entry in enumerate(entries):
+        next_move = _next_entry(entries[index + 1]) if index + 1 < len(entries) else following
+        reading = _read_entry(board, entry, next_move if try_next else None)
+        readings.append(reading)
+        if reading.move is None:
+            return readings
+        board.push(reading.move)
     return readings
+
+
+@dataclass(frozen=True)
+class _Entry:
+    """A move of a printed line: its text; the side its move number marks, if it begins a row that
+    has a number; and the error of its row, if the row splits into moves in more than one way."""
+
+    text: str
+    marked: chess.Color | None
+    error: str | None
+
+
+def _entries(text: str) -> list[_Entry]:
+    return [
+        _Entry(move, _split_number(row.number)[0] if index == 0 else None, row.error)
+        for row in split_line(text)
+        for index, move in enumerate(row.moves)
+    ]
+
+
+def _next_entry(entry: _Entry) -> Next:
+    """Reads the entry as the next move of the one before it, with no move after it."""
+    return lambda board: _read_entry(board, entry, None)
+
+
+def _read_entry(board: chess.Board, entry: _Entry, following: Next | None) -> Reading:
+    """The reading of an entry on a board: the error of its row, or of a move number that marks
+    the other side, else read_move's."""
+    if entry.error is not None:
+        return Reading(entry.text, error=entry.error)
+    if entry.marked is not None and entry.marked != board.turn:
+        return Reading(
+            entry.text,
+            error=(
+                f"the move number marks {chess.COLOR_NAMES[entry.marked].capitalize()}'s "
+                f"move, but {chess.COLOR_NAMES[board.turn].capitalize()} is to move"
+            ),
+        )
+    return read_move(board, entry.text, following)
 
 
 @dataclass(frozen=True)
@@ -556,30 +607,59 @@ def _fits(
     )
 
 
+def _mark_tests(
+    board: chess.Board, marks: _Marks
+) -> list[tuple[str, Callable[[chess.Move], bool]]]:
+    """What each printed mark requires of a move, with the mark's name."""
+    tests: list[tuple[str, Callable[[chess.Move], bool]]] = []
+    if marks.en_passant:
+        tests.append(("e. p.", board.is_en_passant))
+    if marks.check is not None:
+        tests.append((_CHECK_NAMES[marks.check], lambda move: _gives(board, move, marks.check)))
+    if marks.mate:
+        tests.append(("mate", lambda move: _after(board, move).is_checkmate()))
+    return tests
+
+
 def _settled(
     board: chess.Board, moves: list[chess.Move], marks: _Marks
 ) -> tuple[list[chess.Move], list[str]]:
     """Narrow the moves that fit by each printed mark in turn; a mark that fits none of them
     leaves them as they are. Exactly one move left is returned with a note for each mark that
     narrowed; else the moves come back as they were, without notes."""
-    keeps: list[tuple[str, Callable[[chess.Move], bool]]] = []
-    if marks.en_passant:
-        keeps.append(("e. p.", board.is_en_passant))
-    if marks.check is not None:
-        keeps.append((_CHECK_NAMES[marks.check], lambda move: _gives(board, move, marks.check)))
-    if marks.mate:
-        keeps.append(("mate", lambda move: _after(board, move).is_checkmate()))
     kept, notes = moves, []
-    for name, keep in keeps:
-        fitting = [move for move in kept if keep(move)] if len(kept) > 1 else kept
+    for name, test in _mark_tests(board, marks):
+        fitting = [move for move in kept if test(move)] if len(kept) > 1 else kept
         if fitting and len(fitting) < len(kept):
             kept = fitting
             notes.append(f"the printed {name} mark settled which of the moves that fit was meant")
     return (kept, notes) if len(kept) == 1 else (moves, [])
 
 
-def _after(board: chess.Board, move: chess.Move) -> chess.Board:
-    after = board.copy(stack=False)
+def _settled_by_next(
+    board: chess.Board, moves: list[chess.Move], marks: _Marks, following: Next
+) -> tuple[list[chess.Move], list[str]]:
+    """The move, among those that agree with every printed mark, after which the next move can be
+    played, with a note, if there is exactly one; else the moves as they were, without notes."""
+    tests = _mark_tests(board, marks)
+    agreeing = [move for move in moves if all(test(move) for _, test in tests)]
+    readings = [(move, following(_after(board, move, stack=True))) for move in agreeing]
+    kept = [
+        (move, reading) for move, reading in readings if reading is not None and playable(reading)
+    ]
+    if len(kept) != 1:
+        return moves, []
+    fit = ", ".join(sorted({board.san(move) for move in agreeing}))
+    ((move, reading),) = kept
+    return [move], [
+        f"the next move, {reading.text!r}, settled which of the moves that fit ({fit}) was "
+        f"meant: it can be played only after {board.san(move)}"
+    ]
+
+
+def _after(board: chess.Board, move: chess.Move, stack: bool = False) -> chess.Board:
+    """The board after a move, with its move stack if stack."""
+    after = board.copy(stack=stack)
     after.push(move)
     return after
 

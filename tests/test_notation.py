@@ -798,10 +798,17 @@ def test_the_served_text_says_what_notation_reads_and_where_to_start() -> None:
         "give a game's moves from its start or from its diagram, since from a position in the "
         "middle of a game such a name is read by where the pieces stand in it"
     ) in checked
+    assert "Give two moves the layout runs together as two moves. When a move fits several" in built
+    assert "pgnify tries the next move of the same line after each of those" in built
+    assert "in a variation, that is the variation's next move, never the main line's" in built
+    assert "its entry in readings notes the moves that fit and the next move" in built
+    for text in (checked, built):
+        assert "A move that still reads as more than one, or as no legal move, is an error" in text
+    assert "pgnify tries the next move after each of those that agree with the printed" in checked
+    assert "which for a list item's last move is the first move of the next item" in checked
     assert (
-        "Give two moves the layout runs together as two moves. A move that reads as no legal move, "
-        "or as more than one, is an error with its path, and with candidates when several fit or "
-        "when a wing fits none; give that move in SAN."
+        "Date in PGN form, YYYY.MM.DD, with ? for each digit not known, "
+        'as "1924.??.??" for a year alone'
     ) in built
     assert (
         "so build a game from its start or its diagram, whole or in parts with after; a "
@@ -844,3 +851,167 @@ def test_a_printed_annotation_with_no_nag_is_refused_by_both_tools() -> None:
     checked = validate_moves("start", ["P - K 4 !!!?"], notation=DESCRIPTIVE)
     for message in (built["errors"][0]["message"], checked["error"]["message"]):
         assert message == "the printed '!!!?' is not one of ! ? !! ?? !? ?!"
+
+
+# A queen capture fits three moves in check here, and K - K 3 can be played after only one of them.
+THREE_CAPTURES = "3n4/ppq2pp1/2p2k2/4p1p1/1PP1Q3/4PN1P/P4PP1/6K1 w - - 0 24"
+CAPTURE_ROWS = [
+    "24. P - K R 4, P x P",
+    "25. Q x P ch, K - K 3",
+    "26. Q - Kt 4 ch, K - B 3",
+    "27. Q - Kt 5 ch, K - K 3",
+    "28. Q x P, Q - Q 3",
+]
+CAPTURE_SANS = ["h4", "gxh4", "Qxh4+", "Ke6", "Qg4+", "Kf6", "Qg5+", "Ke6", "Qxg7", "Qd6"]
+CAPTURE_NOTES = {
+    2: "the next move, 'K - K 3', settled which of the moves that fit (Qxc6+, Qxe5+, Qxh4+) was "
+    "meant: it can be played only after Qxh4+",
+    8: "the next move, 'Q - Q 3', settled which of the moves that fit (Qxe5+, Qxg7) was meant: "
+    "it can be played only after Qxg7",
+}
+# White's rooks on a1 and h1 can both go to d1; Black's rook on a8 can capture White's rook on a1,
+# if it stays there.
+TWO_ROOKS = "r5k1/8/8/8/8/8/4K3/R6R w - - 0 1"
+# Without the next move only Black can read "R - Q 1, R x R" here (Rd8, Rxd8); for White, R - Q 1
+# fits Rad1 and Rhd1, and only the next move settles it.
+ONLY_BLACK_READS = "r5k1/8/8/8/3R4/3P3K/8/R6R"
+
+
+def _notes(result: dict[str, Any]) -> dict[int, str]:
+    return {index: ply["notes"][0] for index, ply in enumerate(result["plies"]) if ply["notes"]}
+
+
+def _typed(*texts: str) -> list[Any]:
+    return [{"san": text} for text in texts]
+
+
+def test_validate_moves_settles_a_move_that_fits_several_by_the_next_move() -> None:
+    for moves in (CAPTURE_ROWS, " ".join(CAPTURE_ROWS), [" ".join(CAPTURE_ROWS)]):
+        result = validate_moves(THREE_CAPTURES, moves, notation=DESCRIPTIVE)
+        assert result["ok"] is True, result["error"]
+        assert _plies(result) == CAPTURE_SANS
+        assert _notes(result) == CAPTURE_NOTES
+
+
+def test_validate_moves_settles_by_the_first_move_of_the_next_list_item() -> None:
+    items = ["24. P - K R 4", "P x P", "25. Q x P ch", "K - K 3"]
+    result = validate_moves(THREE_CAPTURES, items, notation=DESCRIPTIVE)
+    assert result["ok"] is True, result["error"]
+    assert _plies(result) == ["h4", "gxh4", "Qxh4+", "Ke6"]
+    assert _notes(result) == {2: CAPTURE_NOTES[2]}
+    # The next item may be SAN, and an empty item between is passed over.
+    for next_items in (["Ke6"], ["", "K - K 3"]):
+        result = validate_moves(THREE_CAPTURES, [*items[:3], *next_items], notation=DESCRIPTIVE)
+        assert result["ok"] is True, result["error"]
+        assert 2 in _notes(result)
+
+
+@pytest.mark.parametrize(
+    "next_item",
+    [
+        "Rxa8",  # SAN, not legal after either move
+        "1. R x R",  # its number marks the other side
+        "R x R !!!?",  # has an annotation that no NAG stands for
+    ],
+)
+def test_validate_moves_keeps_the_error_where_the_next_item_is_not_read_in_turn(
+    next_item: str,
+) -> None:
+    result = validate_moves(TWO_ROOKS, ["R - Q 1", next_item], notation=DESCRIPTIVE)
+    assert result["ok"] is False
+    error = result["error"]
+    assert (error["index"], error["move"]) == (0, "R - Q 1")
+    assert error["candidates"] == ["Rad1", "Rhd1"]
+    assert error["message"].endswith("; give the move meant in SAN")
+    assert result["plies"] == []
+
+
+def test_a_placement_alone_keeps_the_side_that_reads_without_the_next_move() -> None:
+    for moves in (["R - Q 1", "R x R"], "R - Q 1, R x R"):
+        result = validate_moves(ONLY_BLACK_READS, moves, notation=DESCRIPTIVE)
+        assert result["ok"] is True, result["error"]
+        assert (result["side_to_move"], result["side_to_move_basis"]) == ("b", "deduced")
+        assert _plies(result) == ["Rd8", "Rxd8+"]
+    built = build_pgn(
+        {"start_fen": ONLY_BLACK_READS, "moves": _typed("R - Q 1", "R x R")}, notation="descriptive"
+    )
+    assert built["ok"] is True, built["errors"]
+    assert _sans(built["pgn"]) == ["Rd8", "Rxd8+"]
+    assert "readings" not in built
+
+
+def test_a_placement_alone_falls_back_to_the_side_the_next_move_settles() -> None:
+    placement = THREE_CAPTURES.split()[0]
+    moves = ["P - K R 4, P x P", "Q x P ch", "K - K 3"]
+    result = validate_moves(placement, moves, notation=DESCRIPTIVE)
+    assert result["ok"] is True, result["error"]
+    assert result["side_to_move_basis"] == "deduced"
+    assert _plies(result) == ["h4", "gxh4", "Qxh4+", "Ke6"]
+
+
+def test_build_pgn_settles_a_move_that_fits_several_by_the_next_move_of_its_line() -> None:
+    texts = _typed(
+        "P - K R 4",
+        "P x P",
+        "Q x P ch",
+        "K - K 3",
+        "Q - Kt 4 ch",
+        "K - B 3",
+        "Q - Kt 5 ch",
+        "K - K 3",
+        "Q x P",
+        "Q - Q 3",
+    )
+    result = build_pgn({"start_fen": THREE_CAPTURES, "moves": texts}, notation=DESCRIPTIVE)
+    assert result["ok"] is True, result["errors"]
+    assert _sans(result["pgn"]) == CAPTURE_SANS
+    assert result["readings"] == [
+        {"path": "25w", "printed": "Q x P ch", "san": "Qxh4+", "notes": [CAPTURE_NOTES[2]]},
+        {"path": "28w", "printed": "Q x P", "san": "Qxg7", "notes": [CAPTURE_NOTES[8]]},
+    ]
+
+
+def test_build_pgn_settles_a_variations_move_by_the_variations_own_next_move() -> None:
+    line = _typed("P - K R 4", "P x P", "Q x P ch", "K - K 3")
+    spec: Any = {
+        "start_fen": THREE_CAPTURES,
+        "moves": [{"san": "h4", "variations": [line]}, {"san": "gxh4"}],
+    }
+    result = build_pgn(spec, notation=DESCRIPTIVE)
+    assert result["ok"] is True, result["errors"]
+    assert result["readings"] == [
+        {"path": "24w/v1/25w", "printed": "Q x P ch", "san": "Qxh4+", "notes": [CAPTURE_NOTES[2]]}
+    ]
+
+
+def test_build_pgn_does_not_settle_a_variations_last_move_by_the_main_lines_next() -> None:
+    # The main line goes on with the move that can be played after Qxh4+ only.
+    line = _typed("P - K R 4", "P x P", "Q x P ch")
+    spec: Any = {
+        "start_fen": THREE_CAPTURES,
+        "moves": [{"san": "h4", "variations": [line]}, *_typed("gxh4", "Qxh4+", "Ke6")],
+    }
+    result = build_pgn(spec, notation=DESCRIPTIVE)
+    assert result["ok"] is False
+    (error,) = result["errors"]
+    assert (error["path"], error["move"]) == ("24w/v1/25w", "Q x P ch")
+    assert error["candidates"] == ["Qxc6+", "Qxe5+", "Qxh4+"]
+
+
+def test_build_pgn_reads_a_next_move_given_as_san_in_turn() -> None:
+    settled: Any = {"start_fen": TWO_ROOKS, "moves": _typed("R - Q 1", "Kh8")}
+    result = build_pgn(settled, notation=DESCRIPTIVE)
+    assert result["ok"] is True, result["errors"]
+    assert _sans(result["pgn"]) == ["Rhd1", "Kh8"]
+
+
+@pytest.mark.parametrize("next_move", ["Rxa8", "R x R !!!?"])
+def test_build_pgn_keeps_the_error_where_the_next_move_is_not_read_in_turn(next_move: str) -> None:
+    # Rxa8 is SAN and not legal after either move; the annotation has no NAG.
+    spec: Any = {"start_fen": TWO_ROOKS, "moves": _typed("R - Q 1", next_move)}
+    result = build_pgn(spec, notation=DESCRIPTIVE)
+    assert result["ok"] is False
+    (error,) = result["errors"]
+    assert (error["path"], error["move"]) == ("1w", "R - Q 1")
+    assert error["candidates"] == ["Rad1", "Rhd1"]
+    assert "readings" not in result
