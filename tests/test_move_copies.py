@@ -34,6 +34,8 @@ PARAGRAPHS = [
     "Then 31...Kg7, then 32 Qe5+",  # 15
     "3.Bb5 a6 4.Ba4",  # 16
     "Resigns.",  # 17
+    "At last Black is on his way to a definite material advantage.",  # 18
+    "K - R 1 best",  # 19
 ]
 
 
@@ -145,13 +147,129 @@ def test_the_number_a_copy_prints_is_checked_after_the_moves_before_it(book: Pat
     assert _moves(result) == "1. d4 d5 2. c4 e6 *"
 
 
+WORDS_GO_IN_SPEC_COMMENT = (
+    ". Where the copy gives the book's prose, such as a note, even one that quotes moves, its "
+    "words go in the spec's comment, before its first move, "
+    'as "comment": '
+)
+
+
 def test_a_copy_with_words_between_its_moves_is_refused_naming_them(book: Path) -> None:
     with pytest.raises(ValueError) as error:
         _built(book, {"moves": [_copied({"paragraph": [5, 8]})]}, notation="descriptive")
     message = str(error.value)
     assert message.startswith("moves[0], a copy of moves: holds text that is no move: ")
     assert "'Black declines to take the pawn.'" in message
-    assert "Copy only the moves, as several copies where words stand between them" in message
+    assert (
+        "Where the copy gives moves the book sets apart from its prose, copy only the moves, "
+        "as several copies where words stand between them" in message
+    )
+    assert message.endswith(WORDS_GO_IN_SPEC_COMMENT + '[{"page": 1, "paragraph": [5, 8]}]')
+
+
+@pytest.mark.parametrize(
+    ("moves", "notation", "place", "words_go", "example"),
+    [
+        # After a typed move, in descriptive notation and in SAN.
+        (
+            [{"san": "P - Q 4"}, _copied({"paragraph": 18})],
+            "descriptive",
+            "moves[1]",
+            "the comment of the move they follow, moves[0] (P - Q 4)",
+            '[{"page": 1, "paragraph": 18}]',
+        ),
+        (
+            [{"san": "e4"}, _copied({"paragraph": 18})],
+            None,
+            "moves[1]",
+            "the comment of the move they follow, moves[0] (e4)",
+            '[{"page": 1, "paragraph": 18}]',
+        ),
+        # After a copy: the copy is named by its place alone.
+        (
+            [_copied({"paragraph": 14}), _copied({"paragraph": 18})],
+            None,
+            "moves[1]",
+            "the comment of the move they follow, moves[0]",
+            '[{"page": 1, "paragraph": 18}]',
+        ),
+        # The main line's first entry.
+        (
+            [_copied({"paragraph": 18})],
+            None,
+            "moves[0]",
+            "the spec's comment, before its first move",
+            '[{"page": 1, "paragraph": 18}]',
+        ),
+        # A variation's first entry follows the move the variation replaces, which is not named.
+        (
+            [{"san": "e4", "variations": [[_copied({"paragraph": 18})]]}],
+            None,
+            "moves[0].variations[0][0]",
+            "the comment of the move they follow",
+            '[{"page": 1, "paragraph": 18}]',
+        ),
+        (
+            [{"san": "e4", "variations": [[{"san": "c5"}, _copied({"paragraph": 18})]]}],
+            None,
+            "moves[0].variations[0][1]",
+            "the comment of the move they follow, moves[0].variations[0][0] (c5)",
+            '[{"page": 1, "paragraph": 18}]',
+        ),
+        # A move with a word after it is told the same.
+        (
+            [{"san": "P - Q 4"}, _copied({"paragraph": 19})],
+            "descriptive",
+            "moves[1]",
+            "the comment of the move they follow, moves[0] (P - Q 4)",
+            '[{"page": 1, "paragraph": 19}]',
+        ),
+    ],
+)
+def test_a_copy_with_text_that_is_no_move_names_the_comment_for_prose(
+    book: Path, moves: list[Any], notation: str | None, place: str, words_go: str, example: str
+) -> None:
+    with pytest.raises(ValueError) as error:
+        _built(book, {"moves": moves}, notation=notation)
+    message = str(error.value)
+    assert message.startswith(f"{place}, a copy of moves: holds text that is no move: ")
+    assert "Where the copy gives moves the book sets apart from its prose, copy only" in message
+    assert message.endswith(
+        f". Where the copy gives the book's prose, such as a note, even one that quotes moves, "
+        f'its words go in {words_go}, as "comment": {example}'
+    )
+
+
+def test_a_copy_of_words_gives_the_comment_as_the_model_wrote_the_copy(tmp_path: Path) -> None:
+    book = _book(tmp_path, "1.e4 e5", "Le jeu \u00e9gal, dit-on.")
+    copy = {"paragraph": 2, "from": "\u00e9gal,"}
+    with pytest.raises(ValueError) as error:
+        _built(book, {"moves": [{"san": "e4"}, _copied(copy)]})
+    message = str(error.value)
+    assert message.endswith('as "comment": [{"page": 1, "paragraph": 2, "from": "\u00e9gal,"}]')
+    assert "\\u00e9" not in message
+
+
+def test_two_moves_run_together_are_refused_without_the_words_alone_advice(
+    tmp_path: Path,
+) -> None:
+    book = _book(tmp_path, "Nf3Nc6")
+    with pytest.raises(ValueError) as error:
+        _built(book, {"moves": [_copied({"paragraph": 1})]})
+    message = str(error.value)
+    assert "'Nf3Nc6' is two moves run together" in message
+    assert "Where the copy gives the book's prose" not in message
+
+
+def test_a_copy_of_descriptive_moves_with_no_notation_given_is_refused_naming_it(
+    book: Path,
+) -> None:
+    with pytest.raises(ValueError) as error:
+        _built(book, {"moves": [_copied({"paragraph": [2, 3]})]})
+    message = str(error.value)
+    assert message.startswith("moves[0], a copy of moves: holds text that is no move: ")
+    assert 'The moves read as descriptive notation: give notation "descriptive"' in message
+    assert message.endswith(WORDS_GO_IN_SPEC_COMMENT + '[{"page": 1, "paragraph": [2, 3]}]')
 
 
 def test_words_between_san_moves_are_refused_naming_them(book: Path) -> None:
@@ -160,6 +278,7 @@ def test_words_between_san_moves_are_refused_naming_them(book: Path) -> None:
     message = str(error.value)
     assert "no move: 'Then', 'Kg7,', 'then'" in message
     assert "as several copies where words stand between them" in message
+    assert message.endswith(WORDS_GO_IN_SPEC_COMMENT + '[{"page": 1, "paragraph": 15}]')
 
 
 def test_nothing_is_built_from_a_spec_with_a_copy_refused(book: Path, tmp_path: Path) -> None:
@@ -356,6 +475,7 @@ def test_the_description_says_how_a_move_copies() -> None:
     assert "A move may give copy, a copy as above, in place of san, exactly one of the two" in said
     assert "The comment, nags and variations of the move go on the last of them" in said
     assert "A copy with words between its moves is refused, naming them" in said
+    assert "copy only the moves, as one copy for each run, or type them as printed" in said
     assert "A number printed before a move is checked as a typed one is" in said
     assert "The result also has copied_moves" in said
 
@@ -544,6 +664,32 @@ def test_text_that_splits_into_two_moves_in_more_than_one_way_is_no_move() -> No
         split_copied_moves("e8Qe5", None)
 
 
+def test_the_texts_that_are_no_move_are_shown_up_to_eight_and_the_rest_counted() -> None:
+    with pytest.raises(ValueError) as error:
+        split_copied_moves("At last Black is on his way to a draw", None)
+    message = str(error.value)
+    assert message.startswith(
+        "holds text that is no move: 'At', 'last', 'Black', 'is', 'on', 'his', 'way', 'to', "
+        "and 2 more. Where the copy gives moves the book sets apart from its prose"
+    )
+    assert "'draw'" not in message
+
+
+def test_a_text_that_is_no_move_is_shown_cut_to_forty_characters() -> None:
+    clause = "At last Black is on his way to obtain full development and more"
+    with pytest.raises(ValueError) as error:
+        split_copied_moves(clause, "descriptive")
+    assert str(error.value).startswith(f"holds text that is no move: '{clause[:40]}…'. ")
+
+
+def test_the_cause_of_text_that_is_no_move_comes_from_all_its_texts_not_only_those_shown() -> None:
+    with pytest.raises(ValueError) as error:
+        split_copied_moves("At last Black is on his way to ♘f3", None)
+    message = str(error.value)
+    assert "♘f3" not in message
+    assert "A figurine printed as a character is no move: give its letter in pieces" in message
+
+
 def test_a_move_number_with_no_move_after_it_ends_a_copy_as_text_that_is_no_move() -> None:
     for text in ("1.e4 e5 2.", "1.e4 e5 2", "1.e4 e5 2 …", "1.e4 e5 2.\n"):
         with pytest.raises(ValueError, match=r"holds text that is no move: '2[ .…]*'"):
@@ -557,6 +703,7 @@ def test_words_at_a_copys_end_are_refused_with_the_advice_to_trim_them(tmp_path:
         _built(book, {"moves": [_copied({"paragraph": 1})]})
     assert "no move: '(D)'" in str(error.value)
     assert "trim words at the copy's start or end with from and to" in str(error.value)
+    assert "or type the moves as printed" in str(error.value)
     result = _built(book, {"moves": [_copied({"paragraph": 1, "to": "2.Nf3"})]})
     assert result["ok"], result["errors"]
     assert _moves(result) == "1. e4 e5 2. Nf3 *"

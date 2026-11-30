@@ -41,6 +41,10 @@ _GIVEN = "@given"
 # than one for: no game can have this name either.
 _BUILT = "@built"
 _BOOK_KEYS = (_GIVEN, _BUILT)
+# A copy's error shows at most _SHOWN_NOT_MOVES of its texts that are no move, each cut to
+# _SHOWN_NOT_MOVE_LENGTH characters.
+_SHOWN_NOT_MOVES = 8
+_SHOWN_NOT_MOVE_LENGTH = 40
 # A path in a game, as errors name it: "12b", "3w/v1/3b".
 _GAME_PATH = re.compile(r"\d+[wb](?:/v\d+/\d+[wb])*")
 # A figurine as the model gives it: by its picture's id, [0ebed3], or as doc_text prints it,
@@ -209,13 +213,18 @@ def _movetext(tokens: list[str]) -> list[tuple[str, chess.Color | None]]:
     return line
 
 
+class NotMoveError(ValueError):
+    """A copied passage that holds text that is no move."""
+
+
 def split_copied_moves(text: str, notation: str | None) -> list[str]:
     """The moves a copied passage prints, split by form alone, never by legality, each as its text
     with the number printed before it, and with the picture marks a san takes, joined to the rest
     of the move within their line only. With notation, the passage's lines are split as
     descriptive.split_line splits a printed line; without, they are one SAN movetext, as _san_moves
     reads it. ValueError names the text that is no move, with its likely cause, two moves run
-    together, and a row that splits into moves in more than one way."""
+    together, and a row that splits into moves in more than one way. The error for text that is no
+    move is a NotMoveError."""
     found: list[tuple[str, str]] = []
     not_moves: list[str] = []
     tokens: list[str] = []
@@ -259,7 +268,10 @@ def split_copied_moves(text: str, notation: str | None) -> list[str]:
             "their own, each with its san"
             for run, first, second in runs
         ]
-        raise ValueError(". ".join(said))
+        message = ". ".join(said)
+        if not_moves:
+            raise NotMoveError(message)
+        raise ValueError(message)
     return [f"{number} {move}".strip() for number, move in found]
 
 
@@ -338,12 +350,24 @@ def _run_together(text: str) -> tuple[str, str] | None:
 
 
 def _no_move(not_moves: list[str], lines: list[str], notation: str | None) -> str:
-    """The error for a copy that holds text that is no move: the text, what to do, and the likely
-    cause where the form of the text tells it."""
-    shown = ", ".join(repr(text) for text in dict.fromkeys(not_moves))
+    """The error for a copy that holds text that is no move: the texts, at most _SHOWN_NOT_MOVES of
+    them, each cut to _SHOWN_NOT_MOVE_LENGTH characters, and how many more; what to do; and the
+    likely cause where the form of any of the texts tells it."""
+    texts = list(dict.fromkeys(not_moves))
+    shown = ", ".join(
+        repr(
+            text
+            if len(text) <= _SHOWN_NOT_MOVE_LENGTH
+            else text[:_SHOWN_NOT_MOVE_LENGTH].rstrip() + "…"
+        )
+        for text in texts[:_SHOWN_NOT_MOVES]
+    )
+    if len(texts) > _SHOWN_NOT_MOVES:
+        shown += f", and {len(texts) - _SHOWN_NOT_MOVES} more"
     said = (
-        f"holds text that is no move: {shown}. Copy only the moves, as several copies where words "
-        "stand between them, and trim words at the copy's start or end with from and to"
+        f"holds text that is no move: {shown}. Where the copy gives moves the book sets apart from "
+        "its prose, copy only the moves, as several copies where words stand between them, or "
+        "type the moves as printed; trim words at the copy's start or end with from and to"
     )
     if any(_PICTURES_ALONE.fullmatch(text) or _PICTURE.fullmatch(text) for text in not_moves):
         said += (

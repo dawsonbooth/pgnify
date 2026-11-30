@@ -282,6 +282,7 @@ def test_build_pgn_refuses_a_stray_bracket_inside_a_spec(primer: Path, tmp_path:
     assert "the spec's JSON is malformed" in _text(result)
 
 
+COMMENT = '[{"page": 187, "paragraph": 5}]'
 VARIATION = '"variations": [[{"san": "Nf3"}, {"san": "Nc6"}]]'
 
 
@@ -319,7 +320,23 @@ VARIATION = '"variations": [[{"san": "Nf3"}, {"san": "Nc6"}]]'
             [{"san": "e4"}, {"comment": "A fine move."}],
             [
                 "moves[1] has no san or copy, only comment",
-                "the book's words go in the comment of the move they follow",
+                "the book's words go in the comment of the move they follow, moves[0] (e4)",
+            ],
+        ),
+        # After a copy, the move is named by its place alone.
+        (
+            [{"copy": {"page": 200, "paragraph": 8}}, {"comment": "A fine move."}],
+            [
+                "moves[1] has no san or copy, only comment: the book's words go in the comment "
+                "of the move they follow, moves[0]"
+            ],
+        ),
+        # After a variation's first move.
+        (
+            [{"san": "e4", "variations": [[{"san": "c5"}, {"comment": "Sicilian."}]]}],
+            [
+                "moves[0].variations[0][1] has no san or copy, only comment: the book's words "
+                "go in the comment of the move they follow, moves[0].variations[0][0] (c5)"
             ],
         ),
         (
@@ -343,7 +360,22 @@ VARIATION = '"variations": [[{"san": "Nf3"}, {"san": "Nc6"}]]'
             [{"san": "e4", "variations": {"san": "d4"}}],
             ["moves[0].variations (on e4) is an object"],
         ),
-        ([{"san": "e4", "copy": {"page": 1}}], ["moves[0] gives both san and copy"]),
+        (
+            [{"san": "e4", "copy": {"page": 200, "paragraph": 8}}],
+            [
+                "moves[0] gives both san and copy: give one of the two",
+                "a move's copy gives the book's moves in place of its san",
+                f"a copy of the book's words goes in its comment, as {COMMENT}",
+            ],
+        ),
+        # A comment's copy given as the comment itself.
+        (
+            [{"san": "e4"}, {"san": "e5", "comment": {"page": 200, "paragraph": 8}}],
+            [
+                "moves[1].comment is an object with page, paragraph, not a comment",
+                f"each text or a copy of the book's words, as {COMMENT}",
+            ],
+        ),
         ([{"copy": "187:5"}], ["moves[0].copy is the text '187:5', not a copy"]),
         ([{}], ["moves[0] has no san or copy, and is empty"]),
         # The words before the first move go in the spec's comment.
@@ -408,6 +440,15 @@ def test_build_pgn_refuses_keys_the_spec_has_not_naming_them(primer: Path, tmp_p
     assert result.is_error
     assert "the spec has keys that are not a game's: reslt, notes" in _text(result)
     assert "a game has headers, start_fen, comment, moves, result" in _text(result)
+
+
+def test_build_pgn_refuses_a_spec_comment_that_is_an_object(primer: Path, tmp_path: Path) -> None:
+    spec = {"comment": {"page": 200, "paragraph": 8}, "moves": move_specs("e4")}
+    result = _call(primer, tmp_path, "build_pgn", {"spec": spec})
+    assert result.is_error
+    assert "the spec's comment is an object with page, paragraph, not a comment" in _text(result)
+    assert f"each text or a copy of the book's words, as {COMMENT}" in _text(result)
+    assert "valid string" not in _text(result)
 
 
 def test_build_pgn_names_moves_that_are_not_a_list(primer: Path, tmp_path: Path) -> None:

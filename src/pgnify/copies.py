@@ -137,16 +137,16 @@ and repeated (a copy overlapping an earlier one)."""
 )
 
 MOVE_COPIES = """A move may give copy, a copy as above, in place of san, exactly one of the two:
-pgnify copies the book's moves, so that none is typed again. One copy may give a run of moves, as
-paragraphs [4, 20] that print one each, or "1.e4 e5 2.Nf3 Nc6": with notation "descriptive" they
-are split as the book prints them, with their numbers and rows, else as SAN movetext.
-The comment, nags and variations of the move go on the last of them. A number printed before a
-move is checked as a typed one is. A result that ends the copy, such as "Resigns", or 1-0 in SAN,
-is left out: the game's result goes in result. A copy with words between its moves is refused,
-naming them: copy only the moves, as one copy for each run, and put the words in the comment of
-the move before. The result also has copied_moves (each copy's first move's path, how many moves
-it gave, its first and last five words, and its fixes). write_pgn counts the moves of a copy with a
-fix as typed."""
+pgnify copies the book's moves, so that they need not be typed again. One copy may give a run of
+moves, as paragraphs [4, 20] that print one each, or "1.e4 e5 2.Nf3 Nc6": with notation
+"descriptive" they are split as the book prints them, with their numbers and rows, else as SAN
+movetext. The comment, nags and variations of the move go on the last of them. A number printed
+before a move is checked as a typed one is. A result that ends the copy, such as "Resigns", or 1-0
+in SAN, is left out: the game's result goes in result. A copy with words between its moves is
+refused, naming them: copy only the moves, as one copy for each run, or type them as printed, and
+put the words in the comment of the move before. The result also has copied_moves (each copy's
+first move's path, how many moves it gave, its first and last five words, and its fixes). write_pgn
+counts the moves of a copy with a fix as typed."""
 
 PIECES = """pieces, optional: the piece of each figurine the book prints, as the book's key gives
 them, an object such as {"0ebed3": "N", "♗": "B", "¢": "K"}. A key is a picture's id as doc_text
@@ -182,6 +182,7 @@ def build_pgn_description() -> str:
 
 
 _MOVE_EXAMPLE = '{"san": "Nf3"}'
+_COMMENT_EXAMPLE = '[{"page": 187, "paragraph": 5}]'
 _VARIATIONS_EXAMPLE = '"variations": [[{"san": "Nf3"}, {"san": "Nc6"}]]'
 _GAME_KEYS = tuple(get_type_hints(CopyingGameSpec))
 _MOVE_KEYS = tuple(get_type_hints(CopyingMoveSpec))
@@ -193,8 +194,8 @@ _SHOWN_TEXT = 30
 def read_spec(spec: Any) -> Any:
     """chess_tools.read_spec, then a check of the keys of the spec and the shape of its moves,
     before the server's own types check them: ValueError, in pgnify's words, where a key is not a
-    game's or a move's, or a move, a copy, a line or a list of variations is not what
-    CopyingMoveSpec describes."""
+    game's or a move's, or a comment, a move, a copy, a line or a list of variations is not what
+    CopyingGameSpec and CopyingMoveSpec describe."""
     whole = chess_tools.read_spec(spec)
     if not isinstance(whole, dict):
         return whole
@@ -204,9 +205,20 @@ def read_spec(spec: Any) -> Any:
         if "name" in unknown:
             said += "; name is build_pgn's own argument, given beside spec, not in it"
         raise ValueError(said)
+    _check_comment(whole.get("comment"), "the spec's comment")
     if "moves" in whole:
         _check_line(whole["moves"], "moves")
     return whole
+
+
+def _check_comment(comment: Any, place: str) -> None:
+    """ValueError if the comment, at place in the spec, is an object, as a copy given as the
+    comment itself; any other shape is left to the server's types."""
+    if isinstance(comment, dict):
+        raise ValueError(
+            f"{place} is {_given(comment)}, not a comment: a comment is text, or a list of parts, "
+            f"each text or a copy of the book's words, as {_COMMENT_EXAMPLE}"
+        )
 
 
 def _keys(keys: Iterable[Any]) -> str:
@@ -237,12 +249,28 @@ def _check_line(line: Any, place: str) -> None:
     if not isinstance(line, list):
         raise ValueError(f"{place} is {_given(line)}, not a list of moves, as [{_MOVE_EXAMPLE}]")
     for index, move in enumerate(line):
-        _check_move(move, f"{place}[{index}]")
+        _check_move(move, f"{place}[{index}]", _words_go(line, index, place))
 
 
-def _key_hints(move: dict[str, Any], place: str) -> list[str]:
+def _words_go(line: list[Any], index: int, place: str) -> str:
+    """Where the book's words go, for the entry at index of the line at place: for the main
+    line's first entry, the spec's comment; for a variation's first, the comment of the move they
+    follow, unnamed; for any other, the comment of the entry before it, named by its place and,
+    where it has one, its san."""
+    if index == 0:
+        return (
+            "the spec's comment, before its first move"
+            if place == "moves"
+            else "the comment of the move they follow"
+        )
+    before = line[index - 1]
+    san = f" ({before['san']})" if isinstance(before.get("san"), str) else ""
+    return f"the comment of the move they follow, {place}[{index - 1}]{san}"
+
+
+def _key_hints(move: dict[str, Any], words_go: str) -> list[str]:
     """The hints for a move's moves and result, which belong elsewhere, and, for a move with no
-    san or copy, for its comment and variations."""
+    san or copy, for its comment and variations; words_go is where its comment's words go."""
     hints = []
     if "moves" in move:
         hints.append(
@@ -255,24 +283,24 @@ def _key_hints(move: dict[str, Any], place: str) -> list[str]:
         if move.get("variations"):
             hints.append("a variation goes in the variations of the move it replaces")
         if "comment" in move:
-            where = (
-                "the spec's comment, before its first move"
-                if place == "moves[0]"
-                else "the comment of the move they follow"
-            )
-            hints.append(f"the book's words go in {where}")
+            hints.append(f"the book's words go in {words_go}")
     return hints
 
 
-def _check_move(move: Any, place: str) -> None:
+def _check_move(move: Any, place: str, words_go: str) -> None:
     """ValueError if the move, at place in the spec, is not an object with a san or a copy and
-    the keys of a move, or its copy or its variations are not what they should be."""
+    the keys of a move, or its copy or its variations are not what they should be; words_go names
+    the comment the book's words go in."""
     if not isinstance(move, dict):
         example = json.dumps({"san": move}) if isinstance(move, str) else _MOVE_EXAMPLE
         raise ValueError(f"{place} is {_given(move)}, not a move: a move is an object, {example}")
     if "san" in move and "copy" in move:
-        raise ValueError(f"{place} gives both san and copy: give one of the two")
-    hints = _key_hints(move, place)
+        raise ValueError(
+            f"{place} gives both san and copy: give one of the two; a move's copy gives the "
+            "book's moves in place of its san, and a copy of the book's words goes in its comment, "
+            f"as {_COMMENT_EXAMPLE}"
+        )
+    hints = _key_hints(move, words_go)
     if "san" not in move and "copy" not in move:
         has = f", only {_keys(move)}" if move else ", and is empty"
         raise ValueError(
@@ -287,6 +315,7 @@ def _check_move(move: Any, place: str) -> None:
             f"{place}.copy is {_given(move['copy'])}, not a copy: a copy is an object, "
             '{"page": 187, "paragraph": [5, 14]}'
         )
+    _check_comment(move.get("comment"), f"{place}.comment")
     if "variations" not in move:
         return
     variations = move["variations"]
@@ -1011,20 +1040,29 @@ class _Copier:
                 expanded.append(move)
                 continue
             try:
-                expanded += self._move_copy(move, where, notation)
+                expanded += self._move_copy(move, notation, _words_go(line, index, place))
             except ValueError as error:
                 problems.append(f"{where}, a copy of moves: {error}")
         line[:] = expanded
 
     def _move_copy(
-        self, move: dict[str, Any], where: str, notation: str | None
+        self, move: dict[str, Any], notation: str | None, words_go: str
     ) -> list[dict[str, Any]]:
-        """The moves a move that gives a copy stands for, or ValueError."""
+        """The moves a move that gives a copy stands for, or ValueError; where the copy holds text
+        that is no move, the error adds words_go, the comment its words go in should the copy
+        give the book's prose, such as a note."""
         if self.pages.path is None:
             raise ValueError("name the book to copy from")
         passage, _, _, fixes, _ = copy_passage(self.pages, _copy(move["copy"]))
         passage = passage.translate(self.characters)
-        texts = chess_tools.split_copied_moves(passage, notation)
+        try:
+            texts = chess_tools.split_copied_moves(passage, notation)
+        except chess_tools.NotMoveError as error:
+            example = json.dumps([move["copy"]], ensure_ascii=False)
+            raise ValueError(
+                f"{error}. Where the copy gives the book's prose, such as a note, even one that "
+                f'quotes moves, its words go in {words_go}, as "comment": {example}'
+            ) from None
         if not texts:
             raise ValueError("holds no moves")
         moves: list[dict[str, Any]] = [
