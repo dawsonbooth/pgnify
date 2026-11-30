@@ -1,6 +1,8 @@
 """The conversion instructions are one text, given word for word by the MCP prompt, the skill and
 `pgnify instructions`."""
 
+import re
+
 import pytest
 from support import ROOT
 
@@ -25,7 +27,7 @@ def test_the_instructions_leave_the_output_convention_to_the_user() -> None:
 @pytest.mark.parametrize(
     "rule",
     [
-        "read every evaluation mark from a close-up",
+        "Wherever you read a page from its picture, read every evaluation mark from a close-up",
         "text at the top of a column or a page may continue",
         "assessment the book gives in words stays in its words",
         "or the whole part you were asked for, complete, audit it against the book",
@@ -80,18 +82,37 @@ def test_the_instructions_read_a_born_digital_book_from_its_text_and_copy_its_wo
     assert "In an EPUB, copy the book's words into comments with build_pgn" in text
 
 
+# Models took the skill for a tool that converts, and followed the way of working only where it
+# stood out: they gave their own SAN, typed notes and built each game in one call.
+def test_the_instructions_begin_with_the_model_converting_and_the_way_to_work() -> None:
+    text = instructions.text()
+    assert text.split("\n\n")[1].startswith("You convert the book yourself, with pgnify's tools")
+    assert text.split("\n## ")[1].startswith("How to work\n")
+
+
 def test_the_instructions_direct_building_a_game_a_part_at_a_time() -> None:
+    text = instructions.text()
     assert (
-        "Build each game as you read it, a part at a time, each part from the move where the last "
-        "one ended, rather than planning the whole game first." in instructions.text()
+        "Build each game as you read it, a part at a time, rather than planning the whole game "
+        "first" in text
     )
+    assert "each later part with the same name and after" in text
+
+
+# write_pgn writes the file with the games it is given, and a later write replaces it: written a
+# section at a time, the file would keep only the last section.
+def test_the_instructions_write_the_whole_part_at_the_end() -> None:
+    assert "Then write the whole part with write_pgn, all its games by name" in instructions.text()
+
+
+def test_the_instructions_copy_an_epubs_moves() -> None:
+    assert "copy its moves the same way, with copy in place of san" in instructions.text()
 
 
 def test_the_instructions_give_descriptive_moves_to_the_tools_as_printed() -> None:
     assert (
-        "Where the book prints its moves in descriptive notation, give them to validate_moves and "
-        'build_pgn as it prints them, with notation "descriptive": pgnify reads each one as the '
-        "legal move it means." in instructions.text()
+        "Where the book prints its moves in descriptive notation, give each move as the book "
+        'prints it, with notation "descriptive"' in instructions.text()
     )
 
 
@@ -106,3 +127,11 @@ def test_a_request_puts_the_part_book_and_conventions_before_the_instructions() 
     assert asked.startswith("Convert Chapter 1 of the book pocket-primer.epub into PGN")
     assert "Output conventions: one game for each exercise" in asked
     assert asked.endswith(instructions.text())
+
+
+def test_each_section_the_instructions_point_to_is_there() -> None:
+    text = instructions.text()
+    headings = set(re.findall(r"^## (.+)$", text, re.MULTILINE))
+    named = re.findall(r"\bas ([A-Z][^.,:;]*?)(?:, below,)? says", text)
+    assert named
+    assert set(named) <= headings
