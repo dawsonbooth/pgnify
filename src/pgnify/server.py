@@ -64,7 +64,9 @@ Writing the file again without notes deletes the notes written with it before.
 
 Returns file, the PGN file's path{path}; saved, how many games it now holds; replaced, how many
 it held before; notes, whether notes were kept; unwritten, the names of the games saved from this
-book that no file written from it holds; and check_pgn's ok, dropped and games."""
+book that no file written from it holds; copied_counts, for each game written from a name, how
+many of its moves were copied from the book, a copy with a fix counting as typed, and how many it
+has; and check_pgn's ok, dropped and games."""
 
 FENCED_WRITE_PGN = _WRITE_PGN.format(
     where="in pgnify's output folder",
@@ -541,11 +543,12 @@ def _add_build_pgn(server: MCPServer, tool: Callable[..., Any], description: str
 
 
 def _spec_as_object(tool: Callable[..., Any], spec_type: Any) -> Callable[..., Any]:
-    """The tool with its spec annotated as spec_type alone, read_spec turning JSON text into an
-    object before pydantic checks it. Annotated as an object or text, a wrong object's errors
-    also said that it should have been text, and a model took that for the fix."""
+    """The tool with its spec annotated as spec_type alone, copies.read_spec turning JSON text into
+    an object and checking its keys and its moves' shape before pydantic checks it. Annotated as
+    an object or text, a wrong object's errors also said that it should have been text, and a
+    model took that for the fix."""
     signature = inspect.signature(tool)
-    spec = Annotated[spec_type, BeforeValidator(chess_tools.read_spec)]
+    spec = Annotated[spec_type, BeforeValidator(copies.read_spec)]
     tool.__signature__ = signature.replace(  # ty: ignore[unresolved-attribute]
         parameters=[
             parameter.replace(annotation=spec) if name == "spec" else parameter

@@ -47,7 +47,7 @@ _NOT_A_MOVE = "not a move in English descriptive notation"
 # The error of a move that fits no legal move.
 NO_FIT = "no legal move fits"
 # A word that ends a game's moves.
-_RESULT = re.compile(r"\b(?:Resigns|Draws?|Wins)\b\.?")
+RESULT = re.compile(r"\b(?:Resigns|Draws?|Wins)\b\.?")
 # A mark or annotation with more of a move after it; a mark may only end a move.
 _MID_MARK = re.compile(
     r"(?:(?<![A-Za-z])(?i:ch\.?|mate|e\.\s*p\.?)|[!?]+|=\s*(?:Q|R|B|Kt|N)\b"
@@ -208,32 +208,57 @@ def read_line(board: chess.Board, text: str) -> list[Reading]:
     changed. Reading stops at the first move that does not read."""
     board = board.copy()
     readings: list[Reading] = []
+    for row in split_line(text):
+        marked = _split_number(row.number)[0]
+        for move_text in row.moves:
+            if row.error is not None:
+                reading = Reading(move_text, error=row.error)
+            elif marked is not None and marked != board.turn:
+                reading = Reading(
+                    move_text,
+                    error=(
+                        f"the move number marks {chess.COLOR_NAMES[marked].capitalize()}'s "
+                        f"move, but {chess.COLOR_NAMES[board.turn].capitalize()} is to move"
+                    ),
+                )
+            else:
+                reading = read_move(board, move_text)
+            readings.append(reading)
+            if reading.move is None:
+                return readings
+            marked = None
+            board.push(reading.move)
+    return readings
+
+
+@dataclass(frozen=True)
+class Row:
+    """A row of a printed line: the move number printed before it ("" for none), its moves, the
+    error of a row that splits into moves in more than one way (its moves are then the row, whole),
+    and the text after a result word that ends it ("" for none)."""
+
+    number: str
+    moves: list[str]
+    error: str | None
+    after_result: str
+
+
+def split_line(text: str) -> list[Row]:
+    """The rows a printed line holds, split into moves by their form alone, never by legality, as
+    read_line reads them. A row with no moves and nothing after a result word is left out. A text
+    that is no move stays whole, for read_move to refuse; is_move tells whether a text is one."""
+    rows: list[Row] = []
     for segment in re.split(r"[;,]", re.sub(r"\s+", " ", text)):
         for row in _split_rows(segment):
-            marked, rest = _split_number(row)
-            rest = _RESULT.split(rest, maxsplit=1)[0].strip()
-            if not rest.strip(" ."):
-                continue
-            moves, error = split_moves(rest)
-            for move_text in moves:
-                if error is not None:
-                    reading = Reading(move_text, error=error)
-                elif marked is not None and marked != board.turn:
-                    reading = Reading(
-                        move_text,
-                        error=(
-                            f"the move number marks {chess.COLOR_NAMES[marked].capitalize()}'s "
-                            f"move, but {chess.COLOR_NAMES[board.turn].capitalize()} is to move"
-                        ),
-                    )
-                else:
-                    reading = read_move(board, move_text)
-                readings.append(reading)
-                if reading.move is None:
-                    return readings
-                marked = None
-                board.push(reading.move)
-    return readings
+            number = read_number(row)
+            printed, rest = (number.printed, number.rest) if number else ("", row.strip())
+            before, *after = RESULT.split(rest, maxsplit=1)
+            moves, error = split_moves(before.strip()) if before.strip(" .") else ([], None)
+            words = "".join(after).strip()
+            words = words if words.strip(" .") else ""
+            if moves or words:
+                rows.append(Row(printed, moves, error, words))
+    return rows
 
 
 def marked_side(text: str) -> chess.Color | None:
@@ -277,7 +302,8 @@ def _split_number(segment: str) -> tuple[chess.Color | None, str]:
     return number.marked, number.rest
 
 
-def _is_move(text: str) -> bool:
+def is_move(text: str) -> bool:
+    """Whether the text has the form of one move in descriptive notation, legal or not."""
     try:
         _pattern(_split_marks(text)[0])
     except _UnreadableError:
@@ -287,7 +313,7 @@ def _is_move(text: str) -> bool:
 
 @cache
 def _is_part(text: str) -> bool:
-    return _is_move(text) and not _MID_MARK.search(text)
+    return is_move(text) and not _MID_MARK.search(text)
 
 
 @cache
@@ -325,7 +351,7 @@ def split_moves(text: str) -> tuple[list[str], str | None]:
     """The moves a segment holds, and an error when it splits into them in more than one way:
     the segment itself when it reads as a move, else the moves printed side by side in it. A
     segment that splits no way is left whole, for read_move to refuse."""
-    if _is_move(text):
+    if is_move(text):
         return [text], None
     splits = _splits(text)
     if len(splits) == 1:

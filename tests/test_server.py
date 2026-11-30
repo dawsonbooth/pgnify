@@ -257,16 +257,171 @@ def test_build_pgn_refuses_malformed_json_text_through_the_server(
     assert "the spec's JSON is malformed: Expecting" in _text(result)
 
 
-def test_build_pgn_reports_a_wrong_spec_object_without_suggesting_text(
+def test_build_pgn_reads_a_spec_whose_json_ends_in_stray_closing_brackets(
     primer: Path, tmp_path: Path
 ) -> None:
-    # A second line written inside the first, as a list among its moves.
-    moves = [{"san": "e4", "variations": [[{"san": "d4"}, [{"san": "c4"}]]]}]
+    whole = '{"moves": [{"san": "e4"}, {"san": "e5"}]}'
+    for stray in ("}", "]", " }\n", "}}]"):
+        result = _call(primer, tmp_path, "build_pgn", {"spec": whole + stray})
+        assert not result.is_error, stray
+        assert "1. e4 e5 *" in result.structured_content["pgn"]
+
+
+@pytest.mark.parametrize("after", ["{", ",", " x", "}x", '"e4"', "]{"])
+def test_build_pgn_refuses_other_text_after_a_complete_spec(
+    primer: Path, tmp_path: Path, after: str
+) -> None:
+    result = _call(primer, tmp_path, "build_pgn", {"spec": '{"moves": []}' + after})
+    assert result.is_error
+    assert "the spec's JSON is malformed: Extra data" in _text(result)
+
+
+def test_build_pgn_refuses_a_stray_bracket_inside_a_spec(primer: Path, tmp_path: Path) -> None:
+    result = _call(primer, tmp_path, "build_pgn", {"spec": '{"moves": [{"san": "e4"}]}, "result"}'})
+    assert result.is_error
+    assert "the spec's JSON is malformed" in _text(result)
+
+
+VARIATION = '"variations": [[{"san": "Nf3"}, {"san": "Nc6"}]]'
+
+
+@pytest.mark.parametrize(
+    ("moves", "says"),
+    [
+        # A variation given as an object instead of a list of moves.
+        (
+            [{"san": "e4"}, {"san": "e5", "variations": [{"moves": [{"san": "c5"}]}]}],
+            [
+                "moves[1].variations[0] (on e5) is an object with moves, not a list of moves",
+                f"as {VARIATION}",
+                "give the line's moves as the list",
+            ],
+        ),
+        (
+            [{"san": "e4", "variations": [{"comment": "Better.", "moves": [{"san": "d4"}]}]}],
+            [
+                "moves[0].variations[0] (on e4) is an object with comment, moves",
+                "the book's words in the comment of the move they follow",
+            ],
+        ),
+        # A variation's first item an object with a comment and moves, but no san.
+        (
+            [{"san": "e4", "variations": [[{"comment": "if 1...c5", "moves": [{"san": "c5"}]}]]}],
+            [
+                "moves[0].variations[0][0] has no san or copy, only comment, moves",
+                "moves: a line of moves goes in the variations of the move it replaces, "
+                f"as {VARIATION}",
+                "the book's words go in the comment of the move they follow",
+            ],
+        ),
+        # A move with a comment alone, or with variations alone.
+        (
+            [{"san": "e4"}, {"comment": "A fine move."}],
+            [
+                "moves[1] has no san or copy, only comment",
+                "the book's words go in the comment of the move they follow",
+            ],
+        ),
+        (
+            [{"san": "e4"}, {"variations": [[{"san": "e5"}]]}],
+            [
+                "moves[1] has no san or copy, only variations",
+                "a variation goes in the variations of the move it replaces",
+            ],
+        ),
+        # A move given as a string.
+        (
+            [{"san": "e4"}, "e5"],
+            ['moves[1] is the text \'e5\', not a move: a move is an object, {"san": "e5"}'],
+        ),
+        # A second line written inside the first, as a list among its moves.
+        (
+            [{"san": "e4", "variations": [[{"san": "d4"}, [{"san": "c4"}]]]}],
+            ["moves[0].variations[0][1] is a list, not a move: a move is an object"],
+        ),
+        (
+            [{"san": "e4", "variations": {"san": "d4"}}],
+            ["moves[0].variations (on e4) is an object"],
+        ),
+        ([{"san": "e4", "copy": {"page": 1}}], ["moves[0] gives both san and copy"]),
+        ([{"copy": "187:5"}], ["moves[0].copy is the text '187:5', not a copy"]),
+        ([{}], ["moves[0] has no san or copy, and is empty"]),
+        # The words before the first move go in the spec's comment.
+        (
+            [{"comment": "A word first."}],
+            [
+                "moves[0] has no san or copy, only comment",
+                "the spec's comment, before its first move",
+            ],
+        ),
+        # A key a move has not: the game's result, or a line of moves in a move.
+        (
+            [{"san": "e4"}, {"san": "e5", "result": "1-0"}],
+            [
+                "moves[1] has keys that are not a move's: result; a move has san, copy, comment, "
+                "nags, variations",
+                "result: the game's result goes in the spec's result",
+            ],
+        ),
+        (
+            [{"san": "e4", "moves": [{"san": "e5"}]}],
+            [
+                "moves[0] has keys that are not a move's: moves; a move has san, copy, comment, "
+                "nags, variations",
+                "moves: a line of moves goes in the variations of the move it replaces, "
+                f"as {VARIATION}",
+            ],
+        ),
+        (
+            [{"san": "e4", "note": "x"}],
+            ["moves[0] has keys that are not a move's: note; a move has san, copy, comment, nags"],
+        ),
+    ],
+)
+def test_build_pgn_says_where_the_spec_has_the_wrong_shape_in_its_own_words(
+    primer: Path, tmp_path: Path, moves: list[Any], says: list[str]
+) -> None:
+    for spec in ({"moves": moves}, json.dumps({"moves": moves})):
+        result = _call(primer, tmp_path, "build_pgn", {"spec": spec})
+        assert result.is_error
+        message = _text(result)
+        for words in says:
+            assert words in message
+        assert "Input should be" not in message
+        assert "Field required" not in message
+        assert "valid string" not in message
+
+
+def test_build_pgn_says_a_variation_belongs_in_variations_only_where_variations_are_given(
+    primer: Path, tmp_path: Path
+) -> None:
+    moves = [{"san": "e4"}, {"comment": "A fine move.", "variations": []}]
     result = _call(primer, tmp_path, "build_pgn", {"spec": {"moves": moves}})
     assert result.is_error
-    message = _text(result)
-    assert "moves.0.variations.0.1" in message
-    assert "valid string" not in message
+    assert "moves[1] has no san or copy, only comment, variations" in _text(result)
+    assert "a variation goes in the variations" not in _text(result)
+
+
+def test_build_pgn_refuses_keys_the_spec_has_not_naming_them(primer: Path, tmp_path: Path) -> None:
+    spec = {"moves": move_specs("e4"), "reslt": "1-0", "notes": "x"}
+    result = _call(primer, tmp_path, "build_pgn", {"spec": spec})
+    assert result.is_error
+    assert "the spec has keys that are not a game's: reslt, notes" in _text(result)
+    assert "a game has headers, start_fen, comment, moves, result" in _text(result)
+
+
+def test_build_pgn_names_moves_that_are_not_a_list(primer: Path, tmp_path: Path) -> None:
+    result = _call(primer, tmp_path, "build_pgn", {"spec": {"moves": {"san": "e4"}}})
+    assert result.is_error
+    assert 'moves is an object with san, not a list of moves, as [{"san": "Nf3"}]' in _text(result)
+
+
+def test_build_pgn_leaves_what_the_shape_check_does_not_cover_to_the_types(
+    primer: Path, tmp_path: Path
+) -> None:
+    result = _call(primer, tmp_path, "build_pgn", {"spec": {"moves": [{"san": 4}]}})
+    assert result.is_error
+    assert "moves.0.san" in _text(result)
 
 
 def test_games_saved_by_name_are_written_through_the_server(primer: Path, tmp_path: Path) -> None:
@@ -879,3 +1034,9 @@ def test_write_pgn_sorts_the_names(books_folder: Path, tmp_path: Path) -> None:
         ],
     )
     assert result.structured_content["unwritten"] == ["game", "game-1", "game_2"]
+
+
+def test_build_pgn_says_name_is_given_beside_the_spec(primer: Path, tmp_path: Path) -> None:
+    result = _call(primer, tmp_path, "build_pgn", {"spec": {"name": "g", "moves": []}})
+    assert result.is_error
+    assert "name is build_pgn's own argument, given beside spec, not in it" in _text(result)

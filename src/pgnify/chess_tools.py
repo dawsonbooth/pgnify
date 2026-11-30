@@ -27,6 +27,7 @@ _MOVE_NUMBER_PREFIX = re.compile(r"^\d*(\.+|…)")
 # The side a move number's periods mark: one for White, three for Black.
 _PERIODS = {".": chess.WHITE, "...": chess.BLACK}
 _SUFFIX = re.compile(r"(!!|\?\?|!\?|\?!|!|\?)$")
+_UNICODE_FIGURINE = re.compile("[\u2654-\u265f]")
 _SUFFIX_NAGS = {"!": 1, "?": 2, "!!": 3, "??": 4, "!?": 5, "?!": 6}
 _SIDES = {chess.WHITE: "White", chess.BLACK: "Black"}
 _RESULTS = ("1-0", "0-1", "1/2-1/2", "*")
@@ -50,6 +51,8 @@ _PICTURE = re.compile(rf"\[(?:picture \d+: )?({doc_tools.PICTURE_ID})\]")
 # line break; in a comment, whose lines are joined where the book sets them, they do not.
 _SPACED_IN_A_MOVE = re.compile(rf"(\[{doc_tools.PICTURE_ID}\])(\s*)(?={doc_tools.SQUARE})")
 _SPACED_IN_A_COMMENT = re.compile(rf"(\[{doc_tools.PICTURE_ID}\])([ \t]*)(?={doc_tools.SQUARE})")
+# A line of pictures alone, as [id].
+_PICTURES_ALONE = re.compile(rf"\s*(?:{_PICTURE.pattern}\s*)+")
 _PIECES = "KQRBN"
 _FEN_FIELDS = (
     "placement",
@@ -204,6 +207,163 @@ def _movetext(tokens: list[str]) -> list[tuple[str, chess.Color | None]]:
         line.append((_SUFFIX.sub("", token), marked))
         marked = None
     return line
+
+
+def split_copied_moves(text: str, notation: str | None) -> list[str]:
+    """The moves a copied passage prints, split by form alone, never by legality, each as its text
+    with the number printed before it, and with the picture marks a san takes, joined to the rest
+    of the move within their line only. With notation, the passage's lines are split as
+    descriptive.split_line splits a printed line; without, they are one SAN movetext, as _san_moves
+    reads it. ValueError names the text that is no move, with its likely cause, two moves run
+    together, and a row that splits into moves in more than one way."""
+    found: list[tuple[str, str]] = []
+    not_moves: list[str] = []
+    tokens: list[str] = []
+    # Joined as in a comment, within its line: a picture that ends a line is no piece of the next
+    # line's move.
+    lines = [_given_pictures(line, comment=True) for line in text.split("\n")]
+    for line in lines:
+        if _PICTURES_ALONE.fullmatch(line):
+            not_moves.append(line.strip())
+        elif notation is None:
+            tokens += line.split()
+        else:
+            for row in descriptive.split_line(line):
+                if row.error is not None:
+                    raise ValueError(
+                        f"{row.error}. A copy cannot be split there: give those moves as moves "
+                        "of their own, each with its san"
+                    )
+                found += [
+                    (row.number if index == 0 else "", move) for index, move in enumerate(row.moves)
+                ]
+                not_moves += [
+                    move
+                    for move in row.moves
+                    if not (
+                        _PICTURE.search(move)
+                        or descriptive.is_move(move)
+                        or _sanlike(_SUFFIX.sub("", move))
+                    )
+                ]
+                if row.after_result:
+                    not_moves.append(row.after_result)
+    runs: list[tuple[str, str, str]] = []
+    if notation is None:
+        found, more, runs = _san_moves(tokens)
+        not_moves += more
+    if not_moves or runs:
+        said = [_no_move(not_moves, lines, notation)] if not_moves else []
+        said += [
+            f"{run!r} is two moves run together, {first!r} and {second!r}: give them as moves of "
+            "their own, each with its san"
+            for run, first, second in runs
+        ]
+        raise ValueError(". ".join(said))
+    return [f"{number} {move}".strip() for number, move in found]
+
+
+def _san_moves(
+    tokens: list[str],
+) -> tuple[list[tuple[str, str]], list[str], list[tuple[str, str, str]]]:
+    """The moves that the tokens of a copy of SAN print, each with the number printed before it,
+    the text that is no move, and each text of two moves run together with the two. A suffix
+    annotation standing apart goes with the move before it. A number is read as a typed san's, by
+    _numbered and descriptive.read_number, alone or glued to its move, its ellipsis apart or not.
+    A PGN result that ends the tokens is left out, and so is a word descriptive.RESULT finds, with
+    a number just before it; any token after the word is no move."""
+    joined: list[str] = []
+    for token in tokens:
+        after_number = bool(joined) and _number_alone(joined[-1])
+        if after_number and token.startswith((".", "…")):
+            joined[-1] += f" {token}"
+        elif joined and not after_number and _SUFFIX.fullmatch(token):
+            joined[-1] += token
+        else:
+            joined.append(token)
+    # A NAG is PGN's notation, which a book does not print.
+    not_moves = [token for token in joined if _NAG.match(token)]
+    joined = [token for token in joined if not _NAG.match(token)]
+    found: list[tuple[str, str]] = []
+    runs: list[tuple[str, str, str]] = []
+    number = ""
+    for index, token in enumerate(joined):
+        if token in _RESULTS and index == len(joined) - 1:
+            continue
+        if _number_alone(token):
+            number = token
+            continue
+        move = token
+        if glued := _numbered(token):
+            number, move = glued.printed, glued.rest
+        if descriptive.RESULT.fullmatch(move):
+            number = ""
+            not_moves += joined[index + 1 :]
+            break
+        found.append((number, move))
+        number = ""
+        if _sanlike(_SUFFIX.sub("", _PICTURE.sub("N", move))):
+            continue
+        if pair := _run_together(move):
+            runs.append((move, *pair))
+        else:
+            not_moves.append(move)
+    if number:
+        not_moves.append(number)
+    return found, not_moves, runs
+
+
+def _number_alone(token: str) -> bool:
+    """Whether the token is a move number and nothing more, as _numbered reads a number."""
+    number = descriptive.read_number(token)
+    return number is not None and number.value >= 1 and not number.rest
+
+
+def _run_together(text: str) -> tuple[str, str] | None:
+    """The two moves that the text is, run together, as printed, when exactly one split between
+    two characters gives two moves of SAN's form, each read as a san takes its pictures, else
+    None. A piece's move takes no promotion, so "Kf3N" is no move of its own."""
+
+    def is_one_move(part: str) -> bool:
+        san = _SUFFIX.sub("", _PICTURE.sub("N", part))
+        match = chess.SAN_REGEX.match(san)
+        return _sanlike(san) and not (match and match[1] and match[5])
+
+    splits = [
+        (text[:at], text[at:])
+        for at in range(1, len(text))
+        if is_one_move(text[:at]) and is_one_move(text[at:])
+    ]
+    return splits[0] if len(splits) == 1 else None
+
+
+def _no_move(not_moves: list[str], lines: list[str], notation: str | None) -> str:
+    """The error for a copy that holds text that is no move: the text, what to do, and the likely
+    cause where the form of the text tells it."""
+    shown = ", ".join(repr(text) for text in dict.fromkeys(not_moves))
+    said = (
+        f"holds text that is no move: {shown}. Copy only the moves, as several copies where words "
+        "stand between them, and trim words at the copy's start or end with from and to"
+    )
+    if any(_PICTURES_ALONE.fullmatch(text) or _PICTURE.fullmatch(text) for text in not_moves):
+        said += (
+            ". A picture alone, such as a diagram, is no move: end the copy before it and begin "
+            "the next copy after it"
+        )
+    if any(_UNICODE_FIGURINE.search(text) for text in not_moves):
+        said += ". A figurine printed as a character is no move: give its letter in pieces"
+    if notation is None and _is_descriptive(lines):
+        said += '. The moves read as descriptive notation: give notation "descriptive"'
+    return said
+
+
+def _is_descriptive(lines: list[str]) -> bool:
+    """Whether every line is moves in descriptive notation, by form."""
+    rows = [row for line in lines for row in descriptive.split_line(line)]
+    return bool(rows) and all(
+        row.error is None and all(map(descriptive.is_move, row.moves)) and not row.after_result
+        for row in rows
+    )
 
 
 class _Unnumbered(str):
@@ -1732,6 +1892,11 @@ def _merge_move(
     with the part's."""
     if "comment" in part:
         _replace_comment(node, part["comment"], path, replaced)
+    # The merged node is marked as the part's move is: write_pgn counts copied, and copied_moves
+    # finds each copy's first move by copy_at.
+    for key in ("copied", "copy_at"):
+        node.pop(key, None)
+    node |= {key: part[key] for key in ("copied", "copy_at") if key in part}
     given = "nags" in part or _split_suffix(part["san"])[1] is not None
     nags = _nags(part if given else node)
     if nags or "nags" in node or "nags" in part:
@@ -1804,16 +1969,20 @@ def read_spec(spec: Any) -> Any:
     """A spec given as JSON text, read as the object it holds, or ValueError saying where the text
     breaks; anything else as it is. A model's spec reaches the tool as text when its JSON is
     broken, so the error calls the JSON malformed rather than the type wrong: "spec is text that
-    is not JSON" was taken for a wrong type, and the same broken JSON sent again."""
+    is not JSON" was taken for a wrong type, and the same broken JSON sent again. A complete value
+    followed by closing brackets and white space alone is read as that value."""
     if not isinstance(spec, str):
         return spec
     try:
         read = json.loads(spec)
     except json.JSONDecodeError as error:
-        before, after = spec[max(0, error.pos - 30) : error.pos], spec[error.pos :][:30]
-        raise ValueError(
-            f"the spec's JSON is malformed: {error}: ...{before} <<here>> {after}..."
-        ) from error
+        if error.msg == "Extra data" and not spec[error.pos :].strip("}] \t\n\r"):
+            read = json.loads(spec[: error.pos])
+        else:
+            before, after = spec[max(0, error.pos - 30) : error.pos], spec[error.pos :][:30]
+            raise ValueError(
+                f"the spec's JSON is malformed: {error}: ...{before} <<here>> {after}..."
+            ) from error
     if not isinstance(read, dict):
         raise ValueError("the spec's JSON is not an object")
     return read
@@ -1903,6 +2072,23 @@ def given_pictures(spec: Any, known: dict[str, str], built: dict[str, Any]) -> l
     the pieces known decided: the game's record lists them as given."""
     pictures = built.get("pictures", {})
     return sorted(set(pictures) - set(moves_settle(spec, known, pictures)))
+
+
+def moves_with_paths(spec: Any, known: dict[str, str]) -> Iterator[tuple[str, dict[str, Any]]]:
+    """Each move of the spec's main line and variations, with its path, in the game's order."""
+    start = _start_board(spec, known) if spec.get("start_fen") else chess.Board()
+    return _walk(spec.get("moves", []), start, "", 0)
+
+
+def _walk(
+    line: list[Any], start: chess.Board, prefix: str, ply: int
+) -> Iterator[tuple[str, dict[str, Any]]]:
+    """Each move of the line and of its variations, in the game's order, with its path."""
+    for index, move in enumerate(line):
+        path = prefix + _move_path(start, ply + index)
+        yield path, move
+        for number, variation in enumerate(move.get("variations", []), start=1):
+            yield from _walk(variation, start, f"{path}/v{number}/", ply + index)
 
 
 def _exporter(headers: bool) -> chess.pgn.StringExporter:
@@ -2079,10 +2265,13 @@ def write_pgn(
     ValueError, and the file is left as it was; unsaved ends the error for a name not saved.
 
     Returns path; saved, how many games the file now holds; replaced, how many it held before;
-    and check_pgn's ok, dropped and games.
+    copied_counts, for each game written from a name, how many of its moves were copied from the
+    book (copy in place of san, a copy with a fix counting as typed) and how many it has; and
+    check_pgn's ok, dropped and games.
     """
     if games and names:
         raise ValueError("give games or names, not both")
+    counts: list[dict[str, Any]] = []
     if names:
         assert store is not None, "games given by name need their store"
         where = Path(store)
@@ -2093,6 +2282,7 @@ def write_pgn(
                     f"no game saved as {name!r}; the games saved are: {saved}{unsaved}"
                 )
         games = [(where / f"{name}.pgn").read_text(encoding="utf-8") for name in names]
+        counts = _copied_counts(names, store)
     games = games or []
     out = Path(path).resolve()
     empty = next((number for number, game in enumerate(games, 1) if not game.strip()), None)
@@ -2104,7 +2294,28 @@ def write_pgn(
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(text, encoding="utf-8")
     check = check_pgn(text)
-    return {"path": str(out), "saved": len(check["games"]), "replaced": before, **check}
+    return {
+        "path": str(out),
+        "saved": len(check["games"]),
+        "replaced": before,
+        **check,
+        **({"copied_counts": counts} if counts else {}),
+    }
+
+
+def _copied_counts(names: list[str], store: str) -> list[dict[str, Any]]:
+    """For each game saved under a name, how many of its moves were copied from the book, as its
+    record keeps them, and how many it has. A game with no readable record is left out."""
+    counts = []
+    for name in names:
+        try:
+            spec = json.loads(_record_file(store, name).read_text(encoding="utf-8"))["spec"]
+            moves = [move for _, move in _walk(spec.get("moves", []), chess.Board(), "", 0)]
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        copied = sum(bool(move.get("copied")) for move in moves)
+        counts.append({"name": name, "copied": copied, "moves": len(moves)})
+    return counts
 
 
 def _held(out: Path) -> int:
