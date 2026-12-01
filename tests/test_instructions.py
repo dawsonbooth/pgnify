@@ -22,14 +22,13 @@ def test_the_instructions_leave_the_output_convention_to_the_user() -> None:
 
 
 # Each rule a scanned book's validation showed a model needs: two-bar marks read as one-bar from
-# a whole page; notes lost where they ran on at the top of a column; assessments in words made
-# into marks; and a claim that nothing was missing when four paragraphs were.
+# a whole page; notes lost where they ran on at the top of a column; and a claim that nothing was
+# missing when four paragraphs were.
 @pytest.mark.parametrize(
     "rule",
     [
         "Wherever you read a page from its picture, read every evaluation mark from a close-up",
         "text at the top of a column or a page may continue",
-        "assessment the book gives in words stays in its words",
         "or the whole part you were asked for, complete, audit it against the book",
         "which material you checked against the book, while converting or in the audit",
         "nothing is missing only where the audit shows it",
@@ -37,7 +36,6 @@ def test_the_instructions_leave_the_output_convention_to_the_user() -> None:
     ids=[
         "marks-from-close-ups",
         "column-continuations",
-        "no-marks-from-words",
         "audit",
         "checked-apart-from-converted",
         "claims",
@@ -93,8 +91,8 @@ def test_the_instructions_begin_with_the_model_converting_and_the_way_to_work() 
 def test_the_instructions_direct_building_a_game_a_part_at_a_time() -> None:
     text = instructions.text()
     assert (
-        "Build each game as you read it, a part at a time, rather than planning the whole game "
-        "first" in text
+        "Build each game as you read it, a part at a time: its first part with build_pgn and a name"
+        in text
     )
     assert "each later part with the same name and after" in text
 
@@ -114,16 +112,6 @@ def test_the_instructions_copy_the_moves_set_apart_and_type_those_in_prose() -> 
         "with copy in place of san" in text
     )
     assert "Type as printed a move the book gives in its prose, such as a note's" in text
-
-
-# A model that gave a note as a move and left a move in a comment sent the game again and again at
-# the refusals they caused, often unchanged.
-def test_the_instructions_check_the_spec_around_a_refused_move() -> None:
-    assert (
-        "When build_pgn refuses a move, check your spec around it too: a note given as a move "
-        "belongs in the comment of the move before it, and a move of the line left in a comment is "
-        "given as a move of its own." in instructions.text()
-    )
 
 
 def test_the_instructions_give_descriptive_moves_to_the_tools_as_printed() -> None:
