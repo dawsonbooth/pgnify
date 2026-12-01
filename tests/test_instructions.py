@@ -116,6 +116,16 @@ def test_the_instructions_copy_the_moves_set_apart_and_type_those_in_prose() -> 
     assert "Type as printed a move the book gives in its prose, such as a note's" in text
 
 
+# A model that gave a note as a move and left a move in a comment sent the game again and again at
+# the refusals they caused, often unchanged.
+def test_the_instructions_check_the_spec_around_a_refused_move() -> None:
+    assert (
+        "When build_pgn refuses a move, check your spec around it too: a note given as a move "
+        "belongs in the comment of the move before it, and a move of the line left in a comment is "
+        "given as a move of its own." in instructions.text()
+    )
+
+
 def test_the_instructions_give_descriptive_moves_to_the_tools_as_printed() -> None:
     assert (
         "Where the book prints its moves in descriptive notation, give each move as the book "
