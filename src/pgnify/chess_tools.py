@@ -139,8 +139,9 @@ def validate_moves(
     move. A move that still reads as more than one, or as no legal move, is an error with the legal
     moves, and with candidates when several fit or when a wing fits none: give that move in SAN, as
     a list item of its own. A piece named by its wing, as "K Kt" or "Q R", is the one that stood on
-    that wing where the moves began: give a game's moves from its start or from its diagram, since
-    from a position in the middle of a game such a name is read by where the pieces stand in it.
+    that wing where the moves began: give a game's moves from where the book begins it, the
+    initial position or the diagram it starts from, since from a position in the middle of a game
+    such a name is read by where the pieces stand in it.
 
     Returns ok; start_fen, the position replayed from, in full; side_to_move, "w" or "b", and
     side_to_move_basis: "given" by the FEN, "notation", "deduced" or "assumed"; plies, each with
@@ -564,9 +565,18 @@ def _unread(board: chess.Board, reading: descriptive.Reading) -> dict[str, Any]:
     legal moves there in SAN, and the candidates, the moves in SAN that fit, if any."""
     error = _unplayable(board, reading.text, ValueError(reading.error))
     if reading.candidates:
-        error["message"] += _GIVE_SAN
+        error["message"] += _from_start(reading.wing_name) if reading.wing_name else _GIVE_SAN
         error["candidates"] = list(reading.candidates)
     return error
+
+
+def _from_start(wing_name: str) -> str:
+    """What to do about a wing name that stands for more than one piece."""
+    return (
+        f'; "{wing_name}" names a piece by the wing it stood on in the position these moves start '
+        "from, and more than one stood there: give the game's moves from where the book begins "
+        "it, so that they show which piece it is, or give this move in SAN"
+    )
 
 
 def _picture_refusal(text: str) -> descriptive.Reading | None:
@@ -1549,8 +1559,9 @@ def build_pgn(
     moves that fit and the next move. A move that still reads as more than one, or as no legal move,
     is an error with its path, and with candidates when several fit or when a wing fits none; give
     that move in SAN. A piece named by its wing, as "K Kt", is the one that stood on that wing where
-    the game began, so build a game from its start or its diagram, whole or in parts with after; a
-    start_fen from the middle of a game names pieces by where they stand in it.
+    the game began, so build a game from where the book begins it, the initial position or the
+    diagram it starts from, whole or in parts with after; a start_fen from the middle of a game
+    names pieces by where they stand in it.
 
     A piece the book prints as a picture is given by the picture's id as doc_text marks it, in
     place of the piece's letter, in a san or a comment: "[0ebed3]c3", not by a letter worked out

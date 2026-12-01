@@ -92,7 +92,11 @@ class Reading:
     text is the move as printed. A move that reads has its san and its move; one that does not has
     an error and, when more than one legal move fits or a wing fits none, the candidates in SAN.
     notes name a mark that settled which of several moves was meant, a mark the position
-    contradicts, and a hyphen left out; annotation is the "!" or "?" printed with the move."""
+    contradicts, and a hyphen left out; annotation is the "!" or "?" printed with the move.
+    wing_name is the wing-qualified name, as "Q R", of a move that fits several and is made by, or
+    captures, different pieces that name stands for: more than one such piece stood on that wing
+    where the moves began, which happens only where they began elsewhere than the initial
+    position."""
 
     text: str
     san: str | None = None
@@ -101,6 +105,7 @@ class Reading:
     candidates: tuple[str, ...] = ()
     notes: tuple[str, ...] = ()
     annotation: str = ""
+    wing_name: str = ""
 
 
 @dataclass(frozen=True)
@@ -202,7 +207,9 @@ def read_move(board: chess.Board, text: str, following: Next | None = None) -> R
     if len(found) > 1 and following is not None:
         found, settled = _settled_by_next(board, found, marks, following)
     if len(found) > 1:
-        return Reading(text, error=SEVERAL_FIT, candidates=sans)
+        return Reading(
+            text, error=SEVERAL_FIT, candidates=sans, wing_name=_wing_name(pattern, found)
+        )
     move = found[0]
     return Reading(
         text,
@@ -560,6 +567,25 @@ def _is_printed_piece(
     if piece.wing is None:
         return True
     return square in origins and (chess.square_file(origins[square]) >= 4) == (piece.wing == "K")
+
+
+def _wing_name(pattern: _Castle | _Step, moves: list[chess.Move]) -> str:
+    """The name with its wing, as "Q R", that stands for more than one piece among the moves: the
+    mover's if they start on different squares, else the captured piece's if they end on different
+    squares; "" if neither."""
+    if isinstance(pattern, _Castle):
+        return ""
+    if pattern.mover.wing and len({move.from_square for move in moves}) > 1:
+        return _named(pattern.mover)
+    if pattern.target and pattern.target.wing and len({move.to_square for move in moves}) > 1:
+        return _named(pattern.target)
+    return ""
+
+
+def _named(piece: _Piece) -> str:
+    """A piece's name with its wing, as "Q R"."""
+    name = next(name for name in _WING_PIECES if _KINDS[name] == piece.kind)
+    return f"{piece.wing} {name}"
 
 
 def _unqualified(pattern: _Castle | _Step) -> _Step | None:

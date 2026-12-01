@@ -795,8 +795,9 @@ def test_the_served_text_says_what_notation_reads_and_where_to_start() -> None:
         "exactly one split gives moves by their form alone."
     ) in checked
     assert (
-        "give a game's moves from its start or from its diagram, since from a position in the "
-        "middle of a game such a name is read by where the pieces stand in it"
+        "give a game's moves from where the book begins it, the initial position or the diagram it "
+        "starts from, since from a position in the middle of a game such a name is read by where "
+        "the pieces stand in it"
     ) in checked
     assert "Give two moves the layout runs together as two moves. When a move fits several" in built
     assert "pgnify tries the next move of the same line after each of those" in built
@@ -811,8 +812,9 @@ def test_the_served_text_says_what_notation_reads_and_where_to_start() -> None:
         'as "1924.??.??" for a year alone'
     ) in built
     assert (
-        "so build a game from its start or its diagram, whole or in parts with after; a "
-        "start_fen from the middle of a game names pieces by where they stand in it"
+        "so build a game from where the book begins it, the initial position or the diagram it "
+        "starts from, whole or in parts with after; a start_fen from the middle of a game names "
+        "pieces by where they stand in it"
     ) in built
     assert "With notation, readings lists each move read with a note" in built
 
@@ -1015,3 +1017,67 @@ def test_build_pgn_keeps_the_error_where_the_next_move_is_not_read_in_turn(next_
     assert (error["path"], error["move"]) == ("1w", "R - Q 1")
     assert error["candidates"] == ["Rad1", "Rhd1"]
     assert "readings" not in result
+
+
+# The first 18 moves of Chess Fundamentals, Part II Game 3, as the book prints them, and the
+# position they reach, in which both White rooks stand on the queen's wing: the rook from Q R 1, and
+# the one from K R 1 on Q 1.
+GAME_TO_18 = [
+    "1. P - Q 4 Kt - K B 3",
+    "2. Kt - K B 3 P - Q 3",
+    "3. B - Kt 5 Q Kt - Q 2",
+    "4. P - K 3 P - K 4",
+    "5. Kt - B 3 P - B 3",
+    "6. B - Q 3 B - K 2",
+    "7. Q - K 2 Q - R 4",
+    "8. O - O Kt - B 1",
+    "9. K R - Q 1 B - Kt 5",
+    "10. P - K R 3 B - R 4",
+    "11. P x P P x P",
+    "12. Kt - K 4 Kt x Kt",
+    "13. B x B K x B",
+    "14. B x Kt B - Kt 3",
+    "15. Q - B 4 Kt - K 3",
+    "16. P - Q Kt 4 Q - B 2",
+    "17. B x B R P x B",
+    "18. Q - K 4 K - B 3",
+]
+AFTER_18 = "r6r/ppq2pp1/2p1nkp1/4p3/1P2Q3/4PN1P/P1P2PP1/R2R2K1 w - - 2 19"
+THEN = ["19. R - Q 3", "19. ........ Q R - Q 1", "20. Q R - Q 1", "P - K Kt 4"]
+FROM_START = (
+    'more than one legal move fits; "Q R" names a piece by the wing it stood on in the position '
+    "these moves start from, and more than one stood there: give the game's moves from where the "
+    "book begins it, so that they show which piece it is, or give this move in SAN"
+)
+
+
+def test_a_wing_naming_several_pieces_from_a_fen_says_to_give_the_moves_from_the_start() -> None:
+    result = validate_moves(AFTER_18, THEN, notation=DESCRIPTIVE)
+    assert result["ok"] is False
+    error = result["error"]
+    assert (error["index"], error["move"]) == (2, "Q R - Q 1")
+    assert error["message"] == FROM_START
+    assert error["candidates"] == ["Rad1", "Rdd1"]
+    typed = _typed("R - Q 3", "Q R - Q 1", "Q R - Q 1", "P - K Kt 4")
+    built = build_pgn({"start_fen": AFTER_18, "moves": typed}, notation=DESCRIPTIVE)
+    assert built["ok"] is False
+    (refused,) = built["errors"]
+    assert (refused["path"], refused["message"]) == ("20w", FROM_START)
+    assert refused["candidates"] == ["Rad1", "Rdd1"]
+
+
+def test_the_same_moves_from_the_start_read_the_rook_that_began_on_the_wing() -> None:
+    result = validate_moves("start", [*GAME_TO_18, *THEN], notation=DESCRIPTIVE)
+    assert result["ok"] is True, result["error"]
+    assert result["plies"][35]["fen"] == AFTER_18
+    assert _plies(result)[-4:] == ["Rd3", "Rad8", "Rad1", "g5"]
+
+
+def test_other_refusals_keep_the_text_that_says_only_to_give_the_move_in_san() -> None:
+    result = validate_moves(TWO_ROOKS, ["R - Q 1", "K - B 1"], notation=DESCRIPTIVE)
+    assert result["error"]["message"] == "more than one legal move fits; give the move meant in SAN"
+    built = build_pgn(
+        {"start_fen": TWO_ROOKS, "moves": [{"san": "R - Q 1"}, {"san": "K - B 1"}]},
+        notation=DESCRIPTIVE,
+    )
+    assert built["errors"][0]["message"] == result["error"]["message"]

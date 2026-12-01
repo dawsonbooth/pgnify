@@ -1031,3 +1031,41 @@ def test_a_next_move_named_by_its_wing_is_read_on_the_game_so_far() -> None:
     swap = ["Kt - Q B 3", "P - Q R 3", "Kt - K 4", "P - Q R 4", "Kt - K Kt 5"]
     first, second = read_line(chess.Board(), ", ".join([*swap, "P - B 3", "Q Kt - K B 7"]))[-2:]
     assert (first.san, second.san) == ("f6", "Nf7")
+
+
+def test_a_wing_naming_two_pieces_is_named_in_the_refusal_from_a_fen() -> None:
+    board = chess.Board("r6r/ppq2pp1/2p1nkp1/4p3/1P2Q3/4PN1P/P1P2PP1/R2R2K1 w - - 2 19")
+    board.push_san("Rd3")
+    board.push_san("Rad8")
+    reading = read_move(board, "Q R - Q 1")
+    assert reading.candidates == ("Rad1", "Rdd1")
+    assert reading.wing_name == "Q R"
+
+
+def test_a_wing_naming_two_captured_pieces_is_named_in_the_refusal_from_a_fen() -> None:
+    # Two knights that began on the queen's wing; one rook captures either.
+    board = chess.Board("6k1/3n4/8/8/1n1R4/8/6PP/6K1 w - - 0 1")
+    reading = read_move(board, "R x Q Kt")
+    assert reading.candidates == ("Rxb4", "Rxd7")
+    assert reading.wing_name == "Q Kt"
+
+
+@pytest.mark.parametrize(
+    ("fen", "text", "candidates"),
+    [
+        # One rook, two squares.
+        ("6k1/8/8/8/8/8/6PP/3R2K1 w - - 0 1", "Q R - B 1", ("Rc1", "Rf1")),
+        # One rook, two pawns.
+        ("6k1/8/8/8/p7/8/6PP/R2p2K1 w - - 0 1", "Q R x P", ("Rxa4", "Rxd1")),
+        # Two rooks, one captured knight.
+        ("1n5R/8/8/8/8/k7/6PP/1R4K1 w - - 0 1", "R x Q Kt", ("Rbxb8", "Rhxb8")),
+        # No wing is named.
+        (TWO_ROOKS, "R - Q 1", BOTH_ROOKS),
+    ],
+)
+def test_a_wing_that_names_one_piece_is_not_named_in_the_refusal(
+    fen: str, text: str, candidates: tuple[str, ...]
+) -> None:
+    reading = read_move(chess.Board(fen), text)
+    assert reading.candidates == candidates
+    assert reading.wing_name == ""

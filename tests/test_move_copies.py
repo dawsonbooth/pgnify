@@ -748,3 +748,17 @@ def test_a_copy_ending_on_a_move_that_fits_several_is_refused(tmp_path: Path) ->
     assert not result["ok"]
     (error,) = result["errors"]
     assert (error["path"], error["candidates"]) == ("25w", ["Qxc6+", "Qxe5+", "Qxh4+"])
+
+
+def test_a_copied_wing_naming_two_pieces_from_a_fen_gets_the_from_start_refusal(
+    tmp_path: Path,
+) -> None:
+    fen = "r6r/ppq2pp1/2p1nkp1/4p3/1P2Q3/4PN1P/P1P2PP1/R2R2K1 w - - 2 19"
+    book = _book(tmp_path, "19. R - Q 3", "Q R - Q 1", "20. Q R - Q 1", "P - K Kt 4")
+    moves = [_copied({"paragraph": [1, 4]})]
+    result = _built(book, {"start_fen": fen, "moves": moves}, notation="descriptive")
+    assert not result["ok"]
+    (error,) = result["errors"]
+    assert error["path"] == "20w"
+    assert '"Q R" names a piece by the wing it stood on' in error["message"]
+    assert error["candidates"] == ["Rad1", "Rdd1"]
