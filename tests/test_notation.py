@@ -313,6 +313,16 @@ TO_CASTLE_LONG = [
     "Q - Q 2",
 ]
 TO_CASTLE_SHORT = ["P - K 4", "P - K 4", "Kt - K B 3", "Kt - Q B 3", "B - B 4", "B - B 4"]
+TO_NBD2 = [
+    "P - K 4",
+    "P - K 4",
+    "Kt - K B 3",
+    "Kt - Q B 3",
+    "P - Q 3",
+    "P - Q 3",
+    "P - B 3",
+    "B - Kt 5",
+]
 
 
 @pytest.mark.parametrize("printed", ["0 - 0 - 0", "0 -0 -0", "0 \u2014 0 \u2014 0"])
@@ -833,8 +843,18 @@ def test_a_variation_whose_first_move_does_not_read_says_how_a_variation_is_give
     assert error["message"].startswith("no legal move fits")
     assert error["message"].endswith(
         ". A variation replaces the move it is given on: its first move is made instead of that "
-        "move, by the same side, and both sides then move in turn."
+        "move, by the same side, and both sides then move in turn. Given on 2w Kt - K B 3 "
+        "instead, this line would be legal and read as Bc4, though legality alone does not say the "
+        "book means it there"
     )
+    # The sentence from the rule on is the one SAN gives, with the reading added and the place's
+    # move as printed.
+    in_san = build_pgn(
+        {"moves": [{"san": "e4"}, {"san": "e5", "variations": [[{"san": "Bc4"}]]}, {"san": "Nf3"}]}
+    )["errors"][0]["message"]
+    rule = "A variation replaces"
+    same = error["message"].replace("Kt - K B 3", "Nf3").replace(" and read as Bc4", "")
+    assert same[same.index(rule) :] == in_san[in_san.index(rule) :]
     # It is said for a move that fits nothing, not for one that could be several.
     ambiguous: Any = {
         "moves": [{"san": "P - K 4"}, {"san": "P - K 4", "variations": [[{"san": "Kt - B 3"}]]}]
@@ -842,10 +862,186 @@ def test_a_variation_whose_first_move_does_not_read_says_how_a_variation_is_give
     (error,) = build_pgn(ambiguous, notation=DESCRIPTIVE)["errors"]
     assert error["candidates"] == ["Nc6", "Nf6"]
     assert "A variation replaces" not in error["message"]
-    # The rule is said of the first move of a variation only.
-    inner: Any = {"moves": [{"san": "P - K 4", "variations": [[{"san": "P - Q 4"}, {"san": "Z"}]]}]}
+    # On a later move of a variation, the rule is said only with a place where the whole line
+    # would read.
+    inner: Any = {
+        "moves": [{"san": "P - K 4", "variations": [[{"san": "P - Q 4"}, {"san": "R - K 1"}]]}]
+    }
     (error,) = build_pgn(inner, notation=DESCRIPTIVE)["errors"]
     assert "A variation replaces" not in error["message"]
+
+
+def _variation_error(
+    variation: list[Any], *, on: int = 1, moves: list[str] = RUY[:3]
+) -> dict[str, Any]:
+    """The one error of a game given in descriptive notation, with variation, a list of moves each
+    a text or a move with its own variations, given on the move at index on."""
+    line: Any = [{"san": text} for text in moves]
+    line[on]["variations"] = [[{"san": m} if isinstance(m, str) else m for m in variation]]
+    (error,) = build_pgn({"moves": line}, notation=DESCRIPTIVE)["errors"]
+    return error
+
+
+def _places_said(message: str) -> str:
+    """The message from the places it names on."""
+    return message[message.index("Given on") :]
+
+
+def test_a_variation_that_does_not_read_names_the_move_before_it_would_read_on() -> None:
+    # The text given as White's 2nd move is Black's pawn move: it reads in place of 1...P - K 4.
+    error = _variation_error(["P - K 3"], on=2)
+    assert error["path"] == "2w/v1/2w"
+    assert _places_said(error["message"]) == (
+        "Given on 1b P - K 4 instead, this line would be legal and read as e6, though legality "
+        "alone does not say the book means it there"
+    )
+
+
+def test_a_variation_that_fails_after_its_first_move_names_where_it_reads_whole() -> None:
+    # 2...Kt - K B 3 3.Kt x P, Black's alternative to 2...Kt - Q B 3, given on White's 2.Kt - K B 3:
+    # there Kt - K B 3 is White's own move, and Kt x P fails.
+    error = _variation_error(["Kt - K B 3", "Kt x P"], on=2, moves=RUY[:4])
+    assert (error["path"], error["move"]) == ("2w/v1/2b", "Kt x P")
+    assert error["message"].startswith("no legal move fits. A variation replaces the move")
+    assert error["message"].endswith(
+        "Given on 2b Kt - Q B 3 instead, this line would be legal and read as Nf6 Nxe5, "
+        "though legality alone does not say the book means it there"
+    )
+    assert error["message"].count("A variation replaces") == 1
+
+
+def test_a_variation_on_two_places_gives_one_reading_if_it_reads_alike_and_each_if_not() -> None:
+    both = [*RUY, "P - Q R 3"]
+    alike = _variation_error(["P - K B 4"], on=4, moves=both)
+    assert _places_said(alike["message"]) == (
+        "Given on 2b Kt - Q B 3 or on 3b P - Q R 3 instead, this line would be legal and read as "
+        "f5, though legality alone does not say the book means it there"
+    )
+    # Black's K Kt - K 2 is Ne7 with one knight out and Nge7 with both: as Ne7 in place of
+    # 2...Kt - Q B 3 and as Nge7 in place of 3...P - Q R 3.
+    differ = _variation_error(["K Kt - K 2"], on=4, moves=both)
+    assert differ["path"] == "3w/v1/3w"
+    assert _places_said(differ["message"]) == (
+        "Given on 2b Kt - Q B 3 or on 3b P - Q R 3 instead, this line would be legal and read on "
+        "2b as Ne7 and on 3b as Nge7, though legality alone does not say the book means it there"
+    )
+
+
+def test_a_variation_is_read_at_a_place_with_its_next_move_settling_a_choice() -> None:
+    # Kt - Q 2 fits Nbd2 and Nfd2 at 5w, and only Nbd2 can be followed by B x Kt (Bxf3).
+    error = _variation_error(["Kt - Q 2", "B x Kt"], on=7, moves=[*TO_NBD2, "B - K 2"])
+    assert error["path"] == "4b/v1/4b"
+    assert _places_said(error["message"]) == (
+        "Given on 5w B - K 2 instead, this line would be legal and read as Nbd2 Bxf3, though "
+        "legality alone does not say the book means it there"
+    )
+
+
+def test_a_variation_is_read_at_a_place_with_the_moves_before_it_for_a_wing_name() -> None:
+    # "K Kt" is the knight that began on the king's wing, which stands on d4 at that place; only
+    # the moves before the place say which knight that is.
+    moves = ["Kt - K B 3", "P - Q 4", "Kt - Q 4", "Kt - Q B 3", "Kt - Q B 3", "P - Q R 3"]
+    error = _variation_error(["K Kt - K 6"], on=5, moves=moves)
+    assert _places_said(error["message"]) == (
+        "Given on 3w Kt - Q B 3 instead, this line would be legal and read as Ne6, though legality "
+        "alone does not say the book means it there"
+    )
+
+
+def test_a_variation_inside_a_variation_names_the_moves_beside_it_in_its_own_line() -> None:
+    nested = {"san": "P - Q 4", "variations": [[{"san": "Kt - K B 3"}]]}
+    error = _variation_error(["P - Q 3", nested, "Kt - Q B 3"], on=3, moves=RUY)
+    assert error["path"] == "2b/v1/3w/v1/3w"
+    assert _places_said(error["message"]) == (
+        "Given on 2b/v1/2b P - Q 3 or on 2b/v1/3b Kt - Q B 3 instead, this line would be legal "
+        "and read as Nf6, though legality alone does not say the book means it there"
+    )
+
+
+def test_a_variation_on_the_first_move_of_a_variation_names_only_the_move_after_it() -> None:
+    # Nothing comes before the first move of its line, though 2...Kt - Q B 3 comes before the line.
+    nested = {"san": "P - Q 3", "variations": [[{"san": "P - K B 3"}]]}
+    error = _variation_error([nested, "P - Q 4"], on=4, moves=RUY)
+    assert error["path"] == "3w/v1/3w/v1/3w"
+    assert _places_said(error["message"]) == (
+        "Given on 3w/v1/3b P - Q 4 instead, this line would be legal and read as f6, though "
+        "legality alone does not say the book means it there"
+    )
+
+
+def test_a_variation_names_no_move_for_a_later_failure_when_no_nearby_move_fits() -> None:
+    error = _variation_error(["P - K B 4", "R - K 1"], on=2)
+    assert (error["path"], error["move"]) == ("2w/v1/2b", "R - K 1")
+    assert "Given on" not in error["message"]
+    assert "A variation replaces" not in error["message"]
+
+
+def test_a_variation_names_no_move_for_its_first_move_when_no_nearby_move_fits() -> None:
+    error = _variation_error(["R - K 1"])
+    assert error["message"].endswith("both sides then move in turn.")
+
+
+def test_a_variation_names_no_place_where_its_marks_are_wrong() -> None:
+    # B - B 4 reads in place of 2.Kt - K B 3, but Nf6+ gives no check, as the build would say.
+    assert "Given on" in _variation_error(["B - B 4", "Kt - K B 3"])["message"]
+    error = _variation_error(["B - B 4", "Nf6+"])
+    assert (error["path"], error["move"]) == ("1b/v1/1b", "B - B 4")
+    assert error["message"].endswith("both sides then move in turn.")
+    # An annotation on a SAN-shaped move, such as "!", changes neither its place nor its reading.
+    annotated = _variation_error(["B - B 4", "Nf6!"])
+    assert (
+        "Given on 2w Kt - K B 3 instead, this line would be legal and read as Bc4 Nf6,"
+        in annotated["message"]
+    )
+
+
+def _san_error(moves: list[Any]) -> str:
+    """The message of the first error of a game given in SAN."""
+    return build_pgn({"moves": moves})["errors"][0]["message"]
+
+
+def test_a_variation_names_no_place_whose_move_is_the_variations_own_first_move() -> None:
+    # "2. Bc4 ( 2. Bc4 )" is no alternative: Bc4 is the main line's 2nd move already. The move
+    # after is read at its place as the build reads it, the move after that settling a choice:
+    # Kt - Q 2 there is Nbd2.
+    after = _variation_error(["B - B 4"], moves=["P - K 4", "P - K 4", "B - B 4"])
+    assert after["message"].endswith("both sides then move in turn.")
+    settled = ["Kt - Q 2", "B x Kt"]
+    settled_after = _variation_error(settled, on=7, moves=[*TO_NBD2, *settled])
+    assert settled_after["message"].endswith("both sides then move in turn.")
+    # The move before is the same: P - K 4 is Black's 1st move already.
+    before = _variation_error(["P - K 4"], on=2)
+    assert before["message"].endswith("both sides then move in turn.")
+    # The same in SAN, wherever the move is played, whatever its marks, annotation or picture.
+    line: Any = [{"san": "e4"}, {"san": "e5", "variations": [[{"san": "Bc4"}]]}]
+    for own in ("Bc4", "Bc4!", "Bc4+"):
+        assert "Given on" not in _san_error([*line, {"san": own}])
+    assert "Given on" not in _san_error(
+        [{"san": "e4"}, {"san": "e5"}, {"san": "Nf3", "variations": [[{"san": "e5"}]]}]
+    )
+    figurine = [{"san": "e4"}, {"san": "e5", "variations": [[{"san": "[0ebed3]c4"}]]}]
+    assert "Given on" not in _san_error([*figurine, {"san": "[0ebed3]c4"}])
+    # With 2.Nf3 played instead, 2w is named.
+    assert "Given on 2w Nf3" in _san_error([*line, {"san": "Nf3"}])
+
+
+def test_a_variation_that_carries_its_move_numbers_names_no_other_place() -> None:
+    plain = _variation_error(["B - B 4"])
+    assert "this line would be legal" in plain["message"]
+    numbered = _variation_error(["1... B - B 4"])
+    assert (numbered["path"], numbered["move"]) == ("1b/v1/1b", "1... B - B 4")
+    assert numbered["message"].endswith("both sides then move in turn.")
+
+
+def test_a_variation_at_the_start_of_a_part_names_the_saved_move_before(tmp_path: Path) -> None:
+    store = str(tmp_path / "games")
+    build_pgn({"moves": [{"san": t} for t in RUY[:2]]}, "g", store, notation=DESCRIPTIVE)
+    part: Any = {"moves": [{"san": "Kt - K B 3", "variations": [[{"san": "P - K 3"}]]}]}
+    result = build_pgn(part, "g", store, after="1b", notation=DESCRIPTIVE)
+    (error,) = result["errors"]
+    assert error["path"] == "2w/v1/2w"
+    # The saved move is named in SAN, as the game saved it.
+    assert "Given on 1b e5 instead, this line would be legal" in error["message"]
 
 
 def test_a_printed_annotation_with_no_nag_is_refused_by_both_tools() -> None:
