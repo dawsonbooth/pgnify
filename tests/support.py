@@ -53,6 +53,25 @@ SAVED_COUNT = (
     "can change"
 )
 TELL_APART = "; give the moves the numbers the book prints, which tell these apart"
+
+
+def touching_row(first: str, second: str) -> str:
+    """A table's row of two cells, which PyMuPDF sets on one line with nothing between them: the
+    table is narrow."""
+    return (
+        '<table style="width:30%"><tr><td style="width:50%"> '
+        + first.replace(" ", "&#160;")
+        + '</td><td style="width:40%"> '
+        + second.replace(" ", "&#160;")
+        + "</td></tr></table>"
+    )
+
+
+TOUCHING_ROW = touching_row("26. Kt x Q", "Kt - B 5")
+# A row whose cells PyMuPDF sets on one line with a space between them.
+SPACED_ROW = (
+    "<table><tr><td> 9.&#160;B&#160;-&#160;Q&#160;3</td><td> Kt&#160;x&#160;B</td></tr></table>"
+)
 ONE_GAME = '[Result "*"]\n\n1. e4 *'
 
 

@@ -17,6 +17,7 @@ from pathlib import Path
 import pymupdf
 
 from pgnify.doc_tools import page_text
+from pgnify.paragraphs import page_cuts
 
 # Move notation as books and comments print it, with its number, marks and punctuation.
 MOVE = re.compile(
@@ -173,7 +174,8 @@ def book_prose(path: Path | str) -> BookProse:
     """The prose of a book's pages, in each of its readings, as comments' prose is compared with
     it."""
     with pymupdf.open(path) as doc:
-        text = "".join(page_text(page) for page in doc)
+        cuts = page_cuts(str(path))
+        text = "".join(page_text(page, cuts.get(page.number + 1)) for page in doc)
         typeset = not doc.is_reflowable
     found = (f" {bare(prose(reading))} " for reading in readings(text, typeset))
     return BookProse(tuple(dict.fromkeys(found)))

@@ -241,7 +241,7 @@ For a book that prints its moves in English descriptive notation (`P - K 4`, `Kt
 
 A piece the book names by its wing (`K Kt`, `Q R`) is the one that stood on that wing where the moves began. pgnify follows it through the game's moves, so the model gives a game from where the book begins it, the initial position or the diagram it starts from, whole or in parts with `after`. From another position, such as `final_fen` of an earlier call, a wing names the piece standing there, which can be a different piece from the one the book means.
 
-The layout of a table can run two cells together (`10. P × PP × P`). `validate_moves` reads such a row as two moves where exactly one way of splitting it, at a space or between any two characters, gives moves by their form alone, never by legality, and refuses it, naming the splits, where more than one does. `build_pgn`'s `san` is one move, so the model gives the two moves apart, or copies the row, which is split the same way. A picture in a move is an error: descriptive books print letters.
+A table's two cells can come as one row, run together (`26. Kt × QKt - B 5`). In an EPUB whose markup pgnify reads, `doc_text` gives the cells apart, except in a row the layout garbles. `validate_moves` reads such a row as two moves where exactly one way of splitting it, at a space or between any two characters, gives moves by their form alone, never by legality, and refuses it, naming the splits, where more than one does. `build_pgn`'s `san` is one move, so the model gives the two moves apart, or copies the row, which is split the same way. A picture in a move is an error: descriptive books print letters.
 
 ## Copying from the book
 

@@ -1,20 +1,24 @@
 """Where an EPUB's paragraphs begin on the lines of its pages' text, and their numbers. An EPUB's
 XHTML marks each paragraph, heading, item of a list and table cell as a block, and PyMuPDF lays
-each block out from a new line. A line begins a block where its text, white space aside, starts at
-a block's start in the spine's text: the line is found there by its own text, so no paragraph is
-inferred from the layout, and a line that cannot be found is left unmarked. The layout draws a
-list's marker, such as a bullet, that the XHTML does not hold, so a line whose first short word
-cannot be found is looked for again without it. A block that begins with a picture, as a block
-that holds only a picture does, has no text to find at its start: a line of only picture marks
-begins one where the markup has such a block, at the place in the text the line before ends. A
-picture begins a block when a line break, the block's end or another picture follows it before any
-text. A picture inside a paragraph's text, such as a figurine the layout draws on a line of its
-own or prints again at a page's end, begins none.
+each block out from a new line, except that it may set a table's cells on one line. A line begins
+a block where its text, white space aside, starts at a block's start in the spine's text: the line
+is found there by its own text, so no paragraph is inferred from the layout, and a line that
+cannot be found is left unmarked. Where a block begins inside a line, the line is cut there: the
+text before ends a line, and the block begins one of its own, whether or not white space
+separates them. The cuts are Numbers.cuts, which page_text takes, so that every reader of a page's
+lines sees the same lines. The layout draws a list's marker, such as a bullet, that the XHTML does
+not hold, so a line whose first short word cannot be found is looked for again without it. A block
+that begins with a picture, as a block that holds only a picture does, has no text to find at its
+start: a line of only picture marks begins one where the markup has such a block, at the place in
+the text the line before ends. A picture begins a block when a line break, the block's end or
+another picture follows it before any text. A picture inside a paragraph's text, such as a
+figurine the layout draws on a line of its own or prints again at a page's end, begins none.
 
 Each page numbers the blocks that begin on it from 1, in order: the numbers doc_text shows and a
 copy of a paragraph names. The numbers depend only on the book file and PyMuPDF's layout of it:
 known pieces and the range of pages asked for do not change them."""
 
+import bisect
 import collections
 import functools
 import re
@@ -28,7 +32,7 @@ from urllib.parse import unquote
 
 import pymupdf
 
-from pgnify.doc_tools import MARK, SOFT_HYPHEN, _lines, page_text, picture_id
+from pgnify.doc_tools import MARK, SOFT_HYPHEN, _lines, cut_text, page_text, picture_id
 
 # Elements a browser lays out as blocks, each from a new line, by default.
 BLOCKS = frozenset(
@@ -62,19 +66,24 @@ class Continued(NamedTuple):
 
 class Numbers(NamedTuple):
     """The paragraphs of one page: lines, each line that begins a block, counted from 0, with its
-    number; first, the index of the page's first line that is not blank; and continues, where that
+    number; first, the index of the page's first line that is not blank; continues, where that
     line begins no block, the number and page of the last block that began before the page, or
-    None."""
+    None; and cuts, the lines of the layout, counted from 0, that are cut where a block begins
+    inside them, each with the offsets in its text of the cuts. lines, first and continues index the
+    lines after the cuts."""
 
     lines: dict[int, int]
     first: int | None
     continues: Continued | None
+    cuts: dict[int, tuple[int, ...]]
 
 
-def paragraph_starts(path: str) -> dict[int, frozenset[int]]:
-    """For each page of the EPUB at path, counting from 1, the lines of its text, counting from
-    0, that begin a block of the book's markup; empty if the markup cannot be read."""
-    return {page: frozenset(numbers.lines) for page, numbers in paragraph_numbers(path).items()}
+def page_cuts(path: str) -> dict[int, dict[int, tuple[int, ...]]]:
+    """For each page of the EPUB at path, counting from 1, Numbers.cuts, for page_text; empty for
+    a PDF, and if the markup cannot be read."""
+    if Path(path).suffix.lower() != ".epub":
+        return {}
+    return {page: numbers.cuts for page, numbers in paragraph_numbers(path).items()}
 
 
 def paragraph_numbers(path: str) -> dict[int, Numbers]:
@@ -89,7 +98,7 @@ def paragraph_numbers(path: str) -> dict[int, Numbers]:
 def _numbers(path: str, _mtime: int, _size: int) -> dict[int, Numbers]:
     """paragraph_numbers, kept for the file as it was when last changed."""
     try:
-        text, starts, pictures, seen = _markup(path)
+        text, starts, led, pictures, seen = _markup(path)
     except (KeyError, zipfile.BadZipFile):
         return {}
     found: dict[int, Numbers] = {}
@@ -98,11 +107,16 @@ def _numbers(path: str, _mtime: int, _size: int) -> dict[int, Numbers]:
     standing: dict[int, list[str | None]] = collections.defaultdict(list)
     for at, identifier in pictures:
         standing[at].append(identifier)
+    ordered = sorted(starts)
     current: Continued | None = None
     with pymupdf.open(path) as doc:
         for page in doc:
             begun: set[int] = set()
             lines = _lines(page_text(page))
+            # The lines of the layout that are cut, by their index before any cut, and how many
+            # lines the cuts so far have made.
+            cut: dict[int, tuple[int, ...]] = {}
+            added = 0
             index = 0
             while index < len(lines):
                 line = lines[index]
@@ -113,11 +127,19 @@ def _numbers(path: str, _mtime: int, _size: int) -> dict[int, Numbers]:
                     begun.update(_blocks_among(lines[index:end], standing[position], index, seen))
                     index = end
                     continue
+                parts = [line]
                 if (at := _find(text, line, position)) is not None:
+                    if cuts := _cuts(line, at, ordered, led):
+                        parts = cut_text(line, cuts)
+                        lines[index : index + 1] = parts
+                        cut[index - added] = tuple(cuts)
+                        added += len(parts) - 1
+                        # Each part after the first begins where a block does.
+                        begun.update(range(index + 1, index + len(parts)))
                     if at[0] in starts:
                         begun.add(index)
                     position = at[1]
-                index += 1
+                index += len(parts)
             first = next(
                 (i for i, line in enumerate(lines) if line.replace(SOFT_HYPHEN, "").strip()), None
             )
@@ -128,8 +150,35 @@ def _numbers(path: str, _mtime: int, _size: int) -> dict[int, Numbers]:
                 {index: number for number, index in enumerate(sorted(begun), start=1)},
                 first,
                 continues,
+                cut,
             )
     return found
+
+
+def _cuts(line: str, at: tuple[int, int], ordered: list[int], led: set[int]) -> list[int]:
+    """The offsets in the line, found in the spine's text from at[0] to at[1], where a block begins
+    inside it. ordered has where the blocks begin, in order. A block that a picture leads begins
+    at the picture's mark, if that stands just before its text, white space aside."""
+    inside = ordered[bisect.bisect_right(ordered, at[0]) : bisect.bisect_left(ordered, at[1])]
+    if not inside:
+        return []
+    marked = {i for found in MARK.finditer(line) for i in range(found.start(), found.end())}
+    # Where each character that the spine's text holds stands in the line.
+    places = [
+        i
+        for i, char in enumerate(line)
+        if i not in marked and not char.isspace() and char != SOFT_HYPHEN
+    ]
+    # A list marker the layout draws and the spine's text lacks comes first.
+    skipped = len(places) - (at[1] - at[0])
+    marks = {found.end(): found.start() for found in MARK.finditer(line)}
+    offsets = []
+    for start in inside:
+        offset = places[skipped + start - at[0]]
+        if start in led:
+            offset = marks.get(len(line[:offset].rstrip()), offset)
+        offsets.append(offset)
+    return offsets
 
 
 def _blocks_among(
@@ -177,15 +226,17 @@ class Markup(NamedTuple):
 
     text: str
     starts: set[int]
+    led: set[int]
     pictures: list[tuple[int, str | None]]
     seen: set[str]
 
 
 def _markup(path: str) -> Markup:
-    """The spine's text, without white space; where in it each block's text begins; in order,
-    where each block that begins with a picture stands, which is where the text after it begins,
-    with the picture's id as page_text gives it, when the picture is in the book; and the ids of
-    all the pictures of the markup."""
+    """The spine's text, without white space; where in it each block's text begins; which of those
+    blocks a picture leads, standing before its text in the block; in order, where each block that
+    begins with a picture stands, which is where the text after it begins, with the picture's id
+    as page_text gives it, when the picture is in the book; and the ids of all the pictures of the
+    markup."""
     with zipfile.ZipFile(path) as book:
         container = book.read("META-INF/container.xml").decode("utf-8", errors="replace")
         if (package := re.search(r'full-path="([^"]+)"', container)) is None:
@@ -198,6 +249,7 @@ def _markup(path: str) -> Markup:
                 items[ident[1]] = href[1]
         text: list[str] = []
         starts: set[int] = set()
+        led: set[int] = set()
         pictures: list[tuple[int, str | None]] = []
         seen: set[str] = set()
         size = 0
@@ -209,11 +261,12 @@ def _markup(path: str) -> Markup:
             blocks.feed(book.read(name).decode("utf-8", errors="replace"))
             blocks.close()
             starts |= {size + start for start in blocks.starts}
+            led |= {size + start for start in blocks.led}
             pictures += [(size + at, identifier) for at, identifier in blocks.pictures]
             seen |= blocks.seen
             text += blocks.text
             size += blocks.size
-    return Markup("".join(text), starts, pictures, seen)
+    return Markup("".join(text), starts, led, pictures, seen)
 
 
 def _identifier(book: zipfile.ZipFile, folder: str, source: str) -> str | None:
@@ -227,9 +280,10 @@ def _identifier(book: zipfile.ZipFile, folder: str, source: str) -> str | None:
 
 
 class _Blocks(HTMLParser):
-    """An XHTML document's text, without white space, the offsets where a block's text begins, and
-    the offsets where a block that begins with a picture stands: one that a line break, the
-    block's end or another picture follows before any text."""
+    """An XHTML document's text, without white space, the offsets where a block's text begins, the
+    offsets among them where a picture stands before the block's text, and the offsets where a
+    block that begins with a picture stands: one that a line break, the block's end or another
+    picture follows before any text."""
 
     def __init__(self, identify: Callable[[str], str | None]) -> None:
         super().__init__(convert_charrefs=True)
@@ -237,6 +291,7 @@ class _Blocks(HTMLParser):
         self.text: list[str] = []
         self.size = 0
         self.starts: set[int] = set()
+        self.led: set[int] = set()
         self.pictures: list[tuple[int, str | None]] = []
         self.seen: set[str] = set()
         # Whether a block has opened or closed since the last text.
@@ -275,6 +330,8 @@ class _Blocks(HTMLParser):
         if self.opened:
             self.starts.add(self.size)
             self.opened = False
+            if self.pending is not None:
+                self.led.add(self.size)
         # A picture before text is part of the block's text.
         self.pending = None
         self.text.append(chars)

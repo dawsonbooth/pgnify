@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pymupdf
 import pytest
-from support import born_digital, call_tools, clearscan, png
+from support import born_digital, call_tools, clearscan, png, touching_row, write_text_epub
 from typer.testing import CliRunner
 
 from pgnify.cli import app
@@ -315,3 +315,14 @@ def test_on_a_mostly_scanned_book_only_the_scanned_pages_omissions_are_of_lower_
     out = _converted(book, tmp_path / "out", [PLANS, RULE])
     omissions = report(out, coverage="all")["books"][0]["coverage"]["omissions"]
     assert {(o["first_page"], o["basis"]) for o in omissions} == {(2, OCR_DERIVED), (4, None)}
+
+
+def test_cells_the_layout_sets_on_one_line_are_read_as_the_cells_doc_text_gives(
+    tmp_path: Path,
+) -> None:
+    rows = [("26. Kt x Q", "Kt - B 5"), ("27. B x Kt", "R - K 1"), ("28. R x Kt", "B x Kt")]
+    book = write_text_epub(tmp_path / "rows.epub", "".join(touching_row(a, b) for a, b in rows))
+    comment = "Kt x Q Kt - B 5 B x Kt R - K 1 R x Kt B x Kt"
+    found = coverage(book, [comment])
+    # Without the cuts, the layout's "QKt" is a word that no comment holds.
+    assert found.held == found.words and found.omissions == []

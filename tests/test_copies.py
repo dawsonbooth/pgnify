@@ -5,7 +5,7 @@ from typing import Any, cast
 
 import pymupdf
 import pytest
-from support import foot, write_text_epub
+from support import SPACED_ROW, TOUCHING_ROW, foot, write_text_epub
 
 from pgnify import copies, doc_tools, paragraphs
 from pgnify.chess_tools import read_games
@@ -849,6 +849,20 @@ def test_a_copy_of_paragraphs_runs_on_over_the_pages_the_last_paragraph_covers(
     assert _paragraphs(long_paragraph, 1, [1, 2]).startswith("Intro paragraph.\nword0 ")
 
 
+def test_a_copy_names_a_cell_that_the_layout_sets_on_a_line_with_the_cell_before(
+    tmp_path: Path,
+) -> None:
+    book = write_text_epub(tmp_path / "row.epub", f"<p>Before.</p>{TOUCHING_ROW}{SPACED_ROW}")
+    with pymupdf.open(book) as doc:
+        # The layout runs the first row's cells together, with nothing between them.
+        assert "26.\xa0Kt\xa0x\xa0QKt\xa0-\xa0B\xa05" in lines_of(doc, 1)
+    assert _paragraphs(book, 1, 2) == "26. Kt x Q"
+    assert _paragraphs(book, 1, 3) == "Kt - B 5"
+    assert _paragraphs(book, 1, 4) == "9. B - Q 3"
+    assert _paragraphs(book, 1, 5) == "Kt x B"
+    assert _paragraphs(book, 1, [2, 3]) == "26. Kt x Q\nKt - B 5"
+
+
 def test_from_and_to_trim_the_ends_of_the_paragraphs_a_copy_names(primer: Path) -> None:
     assert _paragraphs(primer, 9, 7, from_="every step", to="in time.") == (
         "every step brings it closer both to the h-pawn and to its own pawn on c6. Black "
@@ -1205,7 +1219,7 @@ class _Stub:
         return self.read[number]
 
     def numbers(self, number: int) -> Numbers:
-        return Numbers({0: 1}, 0, None) if number == 1 else Numbers({}, 0, Continued(1, 1))
+        return Numbers({0: 1}, 0, None, {}) if number == 1 else Numbers({}, 0, Continued(1, 1), {})
 
 
 def test_a_copy_may_not_begin_or_end_inside_a_move_that_a_page_break_splits() -> None:

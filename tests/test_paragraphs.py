@@ -7,11 +7,12 @@ from typing import Any
 
 import pymupdf
 import pytest
-from support import foot, write_text_epub
+from support import SPACED_ROW, TOUCHING_ROW, foot, touching_row, write_text_epub
 
-from pgnify import paragraphs
-from pgnify.doc_tools import doc_info, doc_text, lines_of
-from pgnify.paragraphs import Continued, paragraph_numbers, paragraph_starts
+from pgnify import doc_tools, paragraphs
+from pgnify.doc_tools import doc_info, doc_search, doc_text, lines_of, merged_lines
+from pgnify.paragraphs import Continued, page_cuts, paragraph_numbers
+from pgnify.prose import book_prose
 
 # The id doc_text gives the test book's one picture.
 BOARD = "bb2db0"
@@ -123,21 +124,21 @@ def test_a_pdf_and_an_epub_whose_markup_cannot_be_read_have_no_numbers(
 
     monkeypatch.setattr(paragraphs, "_markup", unreadable)
     assert paragraph_numbers(str(book)) == {}
-    assert paragraph_starts(str(book)) == {}
+    assert page_cuts(str(book)) == {}
     assert _text(book, 1) == "Some words here.\n"
 
 
 def test_the_lines_doc_text_numbers_are_the_lines_that_begin_a_block(primer: Path) -> None:
-    starts = paragraph_starts(str(primer))
+    numbers = paragraph_numbers(str(primer))
     with pymupdf.open(primer) as doc:
         for page in range(1, doc.page_count + 1):
-            lines = lines_of(doc, page)
+            lines = lines_of(doc, page, numbers[page].cuts)
             numbered = [
                 line.split(" ", 1)[1]
                 for line in _text(primer, page).splitlines()
                 if re.match(r"\u00b6\d+ ", line)
             ]
-            assert numbered == [lines[index] for index in sorted(starts[page])]
+            assert numbered == [lines[index] for index in sorted(numbers[page].lines)]
 
 
 def test_a_picture_begins_a_block_only_before_a_line_break_the_blocks_end_or_another_picture(
@@ -231,3 +232,147 @@ def test_lines_of_pictures_are_matched_to_the_blocks_that_begin_with_a_picture_b
     assert blocks(both, [None], 0) == [1]
     here: list[str | None] = ["aaaaaa", "bbbbbb"]
     assert blocks(both, here, 0) == [0, 1] and here == []
+
+
+def test_cells_the_layout_sets_on_one_line_each_begin_a_line_with_a_number_of_their_own(
+    tmp_path: Path,
+) -> None:
+    book = write_text_epub(
+        tmp_path / "row.epub", f"<p>Before.</p>{TOUCHING_ROW}{SPACED_ROW}<p>After.</p>"
+    )
+    with pymupdf.open(book) as doc:
+        laid_out = lines_of(doc, 1)
+    # The layout runs the cells together, touching and then a space apart.
+    assert laid_out == [
+        "Before.",
+        "26.\xa0Kt\xa0x\xa0QKt\xa0-\xa0B\xa05",
+        "9.\xa0B\xa0-\xa0Q\xa03 Kt\xa0x\xa0B",
+        "After.",
+    ]
+    assert _text(book, 1).replace("\xa0", " ") == (
+        "¶1 Before.\n¶2 26. Kt x Q\n¶3 Kt - B 5\n¶4 9. B - Q 3\n¶5 Kt x B\n¶6 After.\n"
+    )
+    numbers = paragraph_numbers(str(book))[1]
+    assert numbers.cuts == {1: (10,), 2: (11,)}
+    assert numbers.lines == {0: 1, 1: 2, 2: 3, 3: 4, 4: 5, 5: 6}
+    with pymupdf.open(book) as doc:
+        assert lines_of(doc, 1, numbers.cuts)[2] == "Kt\xa0-\xa0B\xa05"
+    assert page_cuts(str(book)) == {1: numbers.cuts}
+
+
+def test_the_prose_of_a_book_reads_cells_cut_apart_as_doc_text_gives_them(tmp_path: Path) -> None:
+    book = write_text_epub(tmp_path / "row.epub", TOUCHING_ROW)
+    assert book_prose(book).readings == (" Kt x Q Kt B ",)
+
+
+def test_a_hit_on_a_page_with_cut_lines_joins_its_lines_by_the_paragraphs_doc_text_gives(
+    tmp_path: Path,
+) -> None:
+    # The line after the figurine goes on with its paragraph, so the move is joined there.
+    figurine = '<img src="board.png" alt="N"/>'
+    book = write_text_epub(
+        tmp_path / "joined.epub", f"{TOUCHING_ROW}<p>Then {figurine}<br/>f3 follows.</p>"
+    )
+    known = {BOARD: "N"}
+    assert _text(book, 1, known=known).endswith("\n¶3 Then Nf3 follows.\n")
+    (hit,) = doc_search(str(book), "Nf3", known)["hits"]
+    assert hit["line"] == "Then Nf3 follows."
+
+
+def test_a_hit_on_a_cut_cell_gives_the_cell_as_its_line(tmp_path: Path) -> None:
+    book = write_text_epub(tmp_path / "row.epub", f"<p>Before.</p>{TOUCHING_ROW}")
+    with pymupdf.open(book) as doc:
+        assert "26.\xa0Kt\xa0x\xa0QKt\xa0-\xa0B\xa05" in lines_of(doc, 1)
+    for query, cell in (("Kt - B 5", "Kt - B 5"), ("26.", "26. Kt x Q"), ("Q", "26. Kt x Q")):
+        hits = [hit for hit in doc_search(str(book), query)["hits"] if hit["line"] != "Before."]
+        assert [hit["line"].replace("\xa0", " ") for hit in hits] == [cell]
+    # The box of a hit is the text's own, wherever the cut falls among the characters.
+    (hit,) = doc_search(str(book), "Kt - B 5")["hits"]
+    (first,) = doc_search(str(book), "26.")["hits"]
+    assert first["box"][2] <= hit["box"][0]
+
+
+FIGURE = '<img src="board.png" alt="N" style="height:1em"/>'
+
+
+@pytest.mark.parametrize(
+    ("body", "cells"),
+    [
+        (
+            f'<table style="width:30%"><tr><td style="width:50%"> 2. {FIGURE}f3</td>'
+            f'<td style="width:40%">{FIGURE}c6</td></tr></table>',
+            ["2. Nf3", "Nc6"],
+        ),
+        (
+            f"<table><tr><td>2</td><td>{FIGURE}f3</td><td>{FIGURE}c6</td></tr></table>",
+            ["2", "Nf3", "Nc6"],
+        ),
+    ],
+)
+def test_a_cell_that_begins_with_a_figurine_is_cut_before_it_and_keeps_its_square(
+    tmp_path: Path, body: str, cells: list[str]
+) -> None:
+    book = write_text_epub(tmp_path / "figures.epub", f"<p>Before.</p>{body}<p>After.</p>")
+    with pymupdf.open(book) as doc:
+        # The layout runs the cells together, a figurine in each, on one line.
+        assert len(lines_of(doc, 1)) == 3
+    expected = ["Before.", *cells, "After."]
+    lines = _text(book, 1, known={BOARD: "N"}).splitlines()
+    assert lines == [f"¶{number} {cell}" for number, cell in enumerate(expected, start=1)]
+    # Where the pieces are not known, each mark stays with the square it is before.
+    marked = _text(book, 1).splitlines()
+    pictures = itertools.count(1)
+    for number, cell in enumerate(expected, start=1):
+        mark = f"[picture {next(pictures)}: {BOARD}]" if "N" in cell else ""
+        assert marked[number - 1] == f"¶{number} " + cell.replace("N", mark)
+
+
+def test_the_parts_of_a_cut_line_have_the_boxes_of_their_own_characters(tmp_path: Path) -> None:
+    book = write_text_epub(tmp_path / "wide.epub", touching_row("W W W W", "i i i i"))
+    numbers = paragraph_numbers(str(book))[1]
+    with pymupdf.open(book) as doc:
+        (whole,) = merged_lines(doc[0])
+        first, second = merged_lines(doc[0], numbers.cuts)
+        fourth = doc[0].search_for("W")[-1]
+        # Shared in proportion to their characters, the first part would end before the fourth W,
+        # which is wide, begins.
+        proportional = whole[0].x0 + whole[0].width * len(first[1]) / len(whole[1])
+        assert proportional < fourth.x0
+        assert (fourth.tl + fourth.br) / 2 in first[0]
+        assert first[0].x1 == second[0].x0
+    lines = [hit["line"].replace("\xa0", " ") for hit in doc_search(str(book), "W")["hits"]]
+    assert lines == ["W W W W"] * 4
+    assert [hit["line"] for hit in doc_search(str(book), "i")["hits"]] == [second[1]] * 4
+
+
+def test_a_hit_on_the_end_of_a_phrase_broken_across_lines_does_not_take_the_line_below(
+    tmp_path: Path,
+) -> None:
+    lines = [
+        "Then the knight takes the open",
+        "file and holds it for a while.",
+        "It is the only open file.",
+    ]
+    book = write_text_epub(tmp_path / "broken.epub", f"<p>{'<br/>'.join(lines)}</p>")
+    with pymupdf.open(book) as doc:
+        assert lines_of(doc, 1) == lines
+        boxes = doc[0].search_for("open file")
+        # The layout's boxes of neighbouring lines overlap, so that a box on the second line also
+        # overlaps the third, which holds the whole phrase.
+        assert len(boxes) == 3 and boxes[1].intersects(doc[0].search_for("It is")[0])
+    hits = doc_search(str(book), "open file")["hits"]
+    assert [hit["line"] for hit in hits] == lines
+
+
+def test_a_hit_whose_box_reaches_into_the_cell_beside_it_gets_the_cell_that_holds_its_text(
+    tmp_path: Path,
+) -> None:
+    book = write_text_epub(tmp_path / "row.epub", touching_row("14. W x W", "Q - B 5"))
+    with pymupdf.open(book) as doc:
+        parts = merged_lines(doc[0], paragraph_numbers(str(book))[1].cuts)
+    first, second = parts
+    # A box on the last W that ends beyond the first part, with its middle in the second.
+    box = pymupdf.Rect(first[0].x1 - 1, first[0].y0, first[0].x1 + 3, first[0].y1)
+    assert (box.tl + box.br) / 2 in second[0]
+    assert doc_tools._hit_line(box, "W", parts) == 0
+    assert doc_tools._hit_line(box, "Q", parts) == 1

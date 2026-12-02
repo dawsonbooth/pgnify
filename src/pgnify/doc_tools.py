@@ -2,7 +2,9 @@
 returning a JSON-serialisable dict. PyMuPDF lays an EPUB out as pages, so an EPUB's page numbers
 hold only for this layout."""
 
+import collections
 import hashlib
+import itertools
 import math
 import re
 from collections.abc import Callable, Collection
@@ -102,14 +104,15 @@ def doc_text(
 
     In an EPUB, each line that begins a paragraph of the markup, headings, items of a list, table
     cells and diagrams among them, starts with that paragraph's number, such as ¶3, counted from 1
-    on each page; build_pgn copies a paragraph by it. The number is not the book's text. A page
-    that begins inside a paragraph starts with that paragraph's number on the page it began on, as
-    (continues ¶7 of page 18): page 18's paragraph 7. A line without a number goes on with the
-    paragraph above it. A PDF has no numbers, and neither has an EPUB whose markup cannot be read.
-    A scanned page's text, where it has any, is a machine reading that may differ from the page:
-    doc_page shows the page as printed. One call gives at most 20,000 characters of text, or one
-    longer page: a longer range is cut after the last whole page that fits, and next_page says
-    where to continue.
+    on each page; build_pgn copies a paragraph by it. The number is not the book's text. Where
+    the layout sets a paragraph on a line with the text before it, as the cells of a table's row,
+    the paragraph begins a line of its own. A page that begins inside a paragraph starts with that
+    paragraph's number on the page it began on, as (continues ¶7 of page 18): page 18's paragraph
+    7. A line without a number goes on with the paragraph above it. A PDF has no numbers, and
+    neither has an EPUB whose markup cannot be read. A scanned page's text, where it has any, is a
+    machine reading that may differ from the page: doc_page shows the page as printed. One call
+    gives at most 20,000 characters of text, or one longer page: a longer range is cut after the
+    last whole page that fits, and next_page says where to continue.
 
     pieces, optional: the piece of each picture the book prints for a piece, as the book's key
     gives them, an object such as {"0ebed3": "N", "9f7cf6": "B"}: a picture's id as this text
@@ -169,7 +172,9 @@ def doc_text(
             if reading is not None:
                 given = reading.of(page, number)
             else:
-                given = {"text": shown.read(page_text(page), paragraphs.get(number), epub)}
+                found = paragraphs.get(number)
+                text = page_text(page, found.cuts if found else None)
+                given = {"text": shown.read(text, found, epub)}
                 if not epub and not page.get_text("text").strip() and page.get_image_info():
                     textless.append(number)
             if pages and size + len(given["text"]) > TEXT_LIMIT:
@@ -368,10 +373,11 @@ def doc_search(path: str, query: str, known: dict[str, str] | None = None) -> di
 
     Returns hits in page order, each with its page, its section (the table-of-contents entries
     it falls under, outermost first), its box on the page as [x0, y0, x1, y1] in points, and the
-    line of text that holds it. A line that holds a picture whose piece is known is given, and
-    searched, as doc_text shows it, the picture as its letter, so that "Nf3" finds the knight's
-    move. Such a line is a hit once for each time it says the query, with the box of the whole
-    line where the text layer does not find it.
+    line of text that holds it: in a PDF, the line of its text layer; in an EPUB, the line as
+    doc_text gives it, cut as it cuts its lines, without the marks of pictures. A line that
+    holds a picture whose piece is known is given, and searched, as doc_text shows it, the picture
+    as its letter, so that "Nf3" finds the knight's move. Such a line is a hit once for each time
+    it says the query, with the box of the whole line where the text layer does not find it.
     """
     if not query.strip():
         raise ValueError("the query is empty")
@@ -380,32 +386,48 @@ def doc_search(path: str, query: str, known: dict[str, str] | None = None) -> di
         hits = []
         epub = Path(path).suffix.lower() == ".epub"
 
-        def starts() -> dict[int, frozenset[int]]:
-            from pgnify.paragraphs import paragraph_starts
+        def numbers() -> "dict[int, Numbers]":
+            from pgnify.paragraphs import paragraph_numbers
 
-            return paragraph_starts(path) if epub else {}
+            return paragraph_numbers(path) if epub else {}
+
+        def plain_lines(page: pymupdf.Page, number: int) -> list[tuple[pymupdf.Rect, str]]:
+            """The lines a hit is in, as doc_search gives them."""
+            if not epub:
+                return boxed_lines(page)
+            found = numbers().get(number)
+            lines = [
+                (rect, MARK.sub("", text))
+                for rect, text in merged_lines(page, found.cuts if found else None)
+            ]
+            # A picture's own line holds no text for a hit to be in.
+            return [(rect, text) for rect, text in lines if text.strip()]
 
         for page in doc:
             boxes = page.search_for(query)
-            lines = boxed_lines(page) if boxes else []
-            rects, groups = (
-                _lettered_page(page, page.number + 1, query, known, epub, starts)
+            lines = plain_lines(page, page.number + 1) if boxes else []
+            page_lines, groups = (
+                _lettered_page(page, page.number + 1, query, known, epub, numbers)
                 if known and page.get_image_info()
                 else ([], [])
             )
+            group_lines = [(rect, text) for _, rect, text in groups]
             # The hits of the text layer, in its order, each with the line of the page it is in; a
             # line that says the query more often, once its letters are written, has the hits it
             # makes put in its place.
             found = []
+            held: collections.Counter[int] = collections.Counter()
             for box in boxes:
-                middle = (box.tl + box.br) / 2
-                where = next((i for i, rect in enumerate(rects) if middle in rect), None)
-                lettered = next((t for first, r, t in groups if middle in r), None)
-                line = lettered or next((text for rect, text in lines if middle in rect), "")
+                where = _hit_line(box, query, page_lines)
+                group = _hit_line(box, query, group_lines)
+                plain = _hit_line(box, query, lines)
+                lettered = groups[group][2] if group is not None else None
+                line = lettered or (lines[plain][1] if plain is not None else "")
+                if group is not None:
+                    held[group] += 1
                 found.append((where, box, line))
-            for first, rect, text in groups:
-                held = sum((box.tl + box.br) / 2 in rect for _, box, _ in found)
-                extra = text.lower().count(query.lower()) - held
+            for group, (first, rect, text) in enumerate(groups):
+                extra = text.lower().count(query.lower()) - held[group]
                 found += [(first, rect, text)] * max(0, extra)
             before = 0
             for index, (where, box, line) in enumerate(found):
@@ -495,11 +517,36 @@ def doc_page(path: str, page: int, out_dir: str, box: list[float] | None = None)
         }
 
 
-def page_text(page: pymupdf.Page) -> str:
+def page_text(page: pymupdf.Page, cuts: dict[int, tuple[int, ...]] | None = None) -> str:
     """The page's text in reading order, with each picture marked where it sits, by its number on
     the page and a digest of its bytes, the same wherever the same picture appears. A picture
-    inside a line of text, as a piece printed in a move is, is marked inside the line."""
-    return "".join(text + "\n" for _, text in merged_lines(page))
+    inside a line of text, as a piece printed in a move is, is marked inside the line. cuts, as
+    paragraphs.Numbers gives them for an EPUB's page, cut lines where a block of the markup begins
+    inside one."""
+    return "".join(text + "\n" for _, text in merged_lines(page, cuts))
+
+
+def _hit_line(box: pymupdf.Rect, query: str, lines: list[tuple[pymupdf.Rect, str]]) -> int | None:
+    """The index of the line that holds a hit, among lines with their boxes. The hit's box can
+    reach into the next part of a line cut apart, where its text is not, so the text settles it:
+    among the lines whose box the hit's box overlaps and whose height holds the box's middle, the
+    first whose text holds the query, ignoring case and the kinds of white space, taking one that
+    holds the box's middle first. The height keeps a line above or below, whose box overlaps by a
+    few points, from taking a hit that is on its own line. Where none does, as for a query that
+    spans a cut, the line that holds the box's middle."""
+    middle = (box.tl + box.br) / 2
+    wanted = " ".join(query.lower().split())
+    holding = [
+        index
+        for index, (rect, text) in enumerate(lines)
+        if not (rect & box).is_empty
+        and rect.y0 <= middle.y <= rect.y1
+        and wanted in " ".join(text.lower().split())
+    ]
+    around = [index for index in holding if middle in lines[index][0]]
+    if holding:
+        return (around or holding)[0]
+    return next((index for index, (rect, _) in enumerate(lines) if middle in rect), None)
 
 
 def _lettered_page(
@@ -508,9 +555,9 @@ def _lettered_page(
     query: str,
     known: dict[str, str],
     epub: bool,
-    starts: Callable[[], dict[int, frozenset[int]]],
-) -> tuple[list[pymupdf.Rect], list[tuple[int, pymupdf.Rect, str]]]:
-    """The boxes of the page's lines, and its lines that hold a picture whose piece is known, as
+    numbers: "Callable[[], dict[int, Numbers]]",
+) -> tuple[list[tuple[pymupdf.Rect, str]], list[tuple[int, pymupdf.Rect, str]]]:
+    """The page's lines with their boxes, and its lines that hold a picture whose piece is known, as
     _lettered_lines gives them, if one says the query; else nothing. Laying a page out is not cheap,
     nor is finding an EPUB's paragraphs, so two cheaper tests come first. The page's text, without
     blanks and the pieces' letters, must say the query. And some line must say it with every line
@@ -521,7 +568,9 @@ def _lettered_page(
     groups = _lettered_lines(page, known, frozenset(), epub)[1]
     if not any(query.lower() in text.lower() for _, _, text in groups):
         return [], []
-    return _lettered_lines(page, known, starts().get(number, frozenset()), epub)
+    found = numbers().get(number)
+    begun = frozenset(found.lines) if found else frozenset()
+    return _lettered_lines(page, known, begun, epub, found.cuts if found else None)
 
 
 def _without_letters(text: str) -> str:
@@ -531,11 +580,16 @@ def _without_letters(text: str) -> str:
 
 
 def _lettered_lines(
-    page: pymupdf.Page, known: dict[str, str], begun: frozenset[int], across: bool
-) -> tuple[list[pymupdf.Rect], list[tuple[int, pymupdf.Rect, str]]]:
-    """The boxes of the page's lines, and the lines, as doc_text shows them with the known
-    pictures as letters, that hold one: each with the number of its first line and its box."""
-    lines = merged_lines(page)
+    page: pymupdf.Page,
+    known: dict[str, str],
+    begun: frozenset[int],
+    across: bool,
+    cuts: dict[int, tuple[int, ...]] | None = None,
+) -> tuple[list[tuple[pymupdf.Rect, str]], list[tuple[int, pymupdf.Rect, str]]]:
+    """The page's lines with their boxes, and the lines, as doc_text shows them with the known
+    pictures as letters, that hold one: each with the number of its first line and its box. The
+    lines are cut by cuts, as page_text cuts them."""
+    lines = merged_lines(page, cuts)
     shown = []
     for group in joined_lines([text for _, text in lines], begun, known, across):
         raw = " ".join(lines[index][1] for index in group)
@@ -545,34 +599,86 @@ def _lettered_lines(
             for index in group[1:]:
                 box = box | lines[index][0]
             shown.append((group[0], box, lettered))
-    return [rect for rect, _ in lines], shown
+    return lines, shown
 
 
-def merged_lines(page: pymupdf.Page) -> list[tuple[pymupdf.Rect, str]]:
+def merged_lines(
+    page: pymupdf.Page, cuts: dict[int, tuple[int, ...]] | None = None
+) -> list[tuple[pymupdf.Rect, str]]:
     """The lines of page_text, each with its box in points: a picture is joined to the line it
-    continues, and its box is part of the line's."""
+    continues, and its box is part of the line's. A line that cuts names, by its index among the
+    lines before they are cut, is cut at the offsets in its text, and the parts' boxes are drawn
+    from the boxes of their own characters."""
     lines: list[tuple[pymupdf.Rect, str]] = []
+    # The horizontal extent of each character of each line, where a line is to be cut.
+    edges: list[list[tuple[float, float]]] = []
     pictures, last, after_picture = 0, None, False
-    for block in page.get_text("dict")["blocks"]:
+    for block in page.get_text("rawdict" if cuts else "dict")["blocks"]:
         if block["type"] == 1:
             pictures += 1
             mark = f"[picture {pictures}: {picture_id(block['image'])}]"
-            items = [(block["bbox"], mark, True)]
+            extent = [(block["bbox"][0], block["bbox"][2])] * len(mark)
+            items = [(block["bbox"], mark, True, extent)]
+        elif cuts:
+            items = []
+            for line in block["lines"]:
+                chars = [char for span in line["spans"] for char in span["chars"]]
+                text = "".join(char["c"] for char in chars)
+                extent = [(char["bbox"][0], char["bbox"][2]) for char in chars]
+                items.append((line["bbox"], text, False, extent))
         else:
-            items = [(line["bbox"], _line_text(line), False) for line in block["lines"]]
-        for box, text, picture in items:
+            items = [(line["bbox"], _line_text(line), False, []) for line in block["lines"]]
+        for box, text, picture, extent in items:
             if last is not None and (picture or after_picture) and _continues(last, box):
                 before, joined = lines[-1]
                 lines[-1] = (before | pymupdf.Rect(box), joined + text)
+                edges[-1] += extent
             else:
                 lines.append((pymupdf.Rect(box), text))
+                edges.append(extent)
             last, after_picture = box, picture
-    return lines
+    return _cut(lines, edges, cuts) if cuts else lines
 
 
-def lines_of(doc: pymupdf.Document, number: int) -> list[str]:
-    """The lines of a page of the open document, as doc_text gives them."""
-    return _lines(page_text(_page(doc, number)))
+def _cut(
+    lines: list[tuple[pymupdf.Rect, str]],
+    edges: list[list[tuple[float, float]]],
+    cuts: dict[int, tuple[int, ...]],
+) -> list[tuple[pymupdf.Rect, str]]:
+    """The lines with each one that cuts names cut at those offsets in its text. A part's box is
+    drawn from its own characters' boxes: the parts share the line's box from left to right, each
+    cut halfway between the last character of the part before it and the first of the part after,
+    which edges gives for each character of each line."""
+    cut: list[tuple[pymupdf.Rect, str]] = []
+    for index, (box, text) in enumerate(lines):
+        offsets = cuts.get(index, ())
+        xs = [box.x0]
+        for at in offsets:
+            # The part before ends at its last character that is not white space.
+            kept = len(text[:at].rstrip())
+            xs.append((edges[index][kept - 1][1] + edges[index][at][0]) / 2)
+        xs.append(box.x1)
+        for (left, right), part in zip(
+            itertools.pairwise(xs), cut_text(text, offsets), strict=True
+        ):
+            cut.append((pymupdf.Rect(left, box.y0, right, box.y1), part))
+    return cut
+
+
+def cut_text(text: str, offsets: Collection[int]) -> list[str]:
+    """The text cut at the offsets, in order, each part but the last without the white space that
+    ended it."""
+    bounds = [0, *offsets, len(text)]
+    parts = [text[before:after] for before, after in itertools.pairwise(bounds)]
+    return [*(part.rstrip() for part in parts[:-1]), parts[-1]]
+
+
+def lines_of(
+    doc: pymupdf.Document, number: int, cuts: dict[int, tuple[int, ...]] | None = None
+) -> list[str]:
+    """The lines of a page of the open document, as doc_text gives them, cut by cuts as page_text
+    cuts them."""
+    return _lines(page_text(_page(doc, number), cuts))
 
 
 def _lines(text: str) -> list[str]:

@@ -31,6 +31,7 @@ from pathlib import Path
 import pymupdf
 
 from pgnify.doc_tools import page_text
+from pgnify.paragraphs import page_cuts
 from pgnify.prose import PICTURE, bare, passages, prose, sentences
 
 SPAN = 5
@@ -113,7 +114,8 @@ def coverage(
     """The book's text on the pages given, every page by default, that the comments do not
     hold."""
     with pymupdf.open(book) as doc:
-        texts = [page_text(page) for page in doc]
+        cuts = page_cuts(str(book))
+        texts = [page_text(page, cuts.get(page.number + 1)) for page in doc]
         toc = [(title, page) for level, title, page in doc.get_toc() if level == 1]
     scope = sorted(set(pages) if pages is not None else range(1, len(texts) + 1))
     if not scope or scope[0] < 1 or scope[-1] > len(texts):

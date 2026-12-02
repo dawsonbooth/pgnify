@@ -894,8 +894,8 @@ class _Pages:
         if number not in self.read:
             if self.doc is None:
                 self.doc = pymupdf.open(self.path)
-            lines = doc_tools.lines_of(self.doc, number)
             numbers = self.numbers(number)
+            lines = doc_tools.lines_of(self.doc, number, numbers.cuts if numbers else None)
             starts = numbers.lines if numbers else ()
             self.read[number] = [(line, index in starts) for index, line in enumerate(lines)]
         return self.read[number]
