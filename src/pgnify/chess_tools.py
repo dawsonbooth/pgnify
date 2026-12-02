@@ -406,11 +406,11 @@ class _Unnumbered(str):
         return unnumbered
 
 
-# A move beside the one a variation replaces: the position before it, its path, its text as given
+# The move after the one a variation replaces: the position before it, its path, its text as given
 # and the move played there, if it reads.
 _Beside = tuple[chess.Board, str, str, chess.Move | None]
-# A place where a variation would be legal: the path and text of the move beside it, and the SAN the
-# variation reads as there, "" for a variation in SAN.
+# A place where a variation would be legal: the path and text of the move, and the SAN the variation
+# reads as there, "" for a variation in SAN.
 _Place = tuple[str, str, str]
 
 
@@ -1345,19 +1345,18 @@ def _read_moves(
     errors: list[dict[str, Any]],
     readings: list[dict[str, Any]],
     replaces: bool = False,
-    nearby: list[_Beside] | None = None,
+    beside: _Beside | None = None,
 ) -> None:
     """Read the moves of line in place, each on the board before it, with its stack; prefix begins
     their paths. A variation is read from the board before the move it replaces. replaces: line is
     a variation. A move that does not read is added to errors, and the line from that move is left
     out; a move that reads with notes is added to readings. A move with the shape of SAN that is
     not legal ends the line unrecorded, since the build refuses it in SAN's words. A move that fits
-    several legal moves is settled by the next move of its line, if it has one. nearby, for a
-    variation: the moves beside the one it replaces, as _add_line has them, to name in the error
-    of a move that fits no legal move if the whole variation would read in place of one of them."""
+    several legal moves is settled by the next move of its line, if it has one. beside, for a
+    variation: the move after the one it replaces, as _add_line has it, to name in the error of a
+    move that fits no legal move if the whole variation would read in place of it."""
     board = board.copy()
     texts = [move["san"] for move in line]
-    previous = None
     for index, move_spec in enumerate(line):
         path = f"{prefix}{_move_path(board, 0)}"
         text = move_spec["san"]
@@ -1369,15 +1368,15 @@ def _read_moves(
             if error["move"] == text:
                 error["move"] = printed
             if replaces and read.error == descriptive.NO_FIT:
-                fits: list[_Place] = []
+                place: _Place | None = None
                 if not any(isinstance(given, _Unnumbered) for given in texts):
-                    fits = _places(nearby or [], lambda there: _reads_through(there, texts))
+                    place = _place_after(beside, lambda there: _reads_through(there, texts))
                 if index == 0:
                     error["message"] += f". {_VARIATION_RULE}"
-                    if fits:
-                        error["message"] += f" {_given_instead(fits)}"
+                    if place:
+                        error["message"] += f" {_given_instead(place)}"
                 else:
-                    error["message"] += _elsewhere(fits)
+                    error["message"] += _elsewhere(place)
             errors.append({"path": path, **error})
             del line[index:]
             return
@@ -1395,56 +1394,44 @@ def _read_moves(
                 }
             )
         if variations := move_spec.get("variations"):
-            beside = _beside_moves(board, read.move, line, index, prefix, previous, replaces)
+            next_beside = _move_after(board, read.move, line, index, prefix)
             for number, variation in enumerate(variations, start=1):
-                _read_moves(board, variation, f"{path}/v{number}/", errors, readings, True, beside)
-        previous = printed
+                _read_moves(
+                    board, variation, f"{path}/v{number}/", errors, readings, True, next_beside
+                )
         board.push(read.move)
 
 
-def _beside_moves(
-    board: chess.Board,
-    move: chess.Move,
-    line: list[Any],
-    index: int,
-    prefix: str,
-    previous: str | None,
-    replaces: bool,
-) -> list[_Beside]:
-    """The moves beside the one at line[index], read as move on board, for the variations that
-    replace it, as _add_line has them. The move before is the previous move of the line, given as
-    previous; at the start of a part's line it is the saved move before it. A variation has none
-    before its first move."""
-    beside = []
-    before = board.copy()
-    if before.move_stack and (previous is not None or not replaces):
-        saved = before.pop()
-        given = before.san(saved) if previous is None else previous
-        beside.append((before, f"{prefix}{_move_path(before, 0)}", given, saved))
-    if index + 1 < len(line):
-        after = board.copy()
-        after.push(move)
-        following = _next_move(line[index + 2]["san"]) if index + 2 < len(line) else None
-        played = _read_notation_move(after, line[index + 1]["san"], following).move
-        given = _printed(line[index + 1]["san"])
-        beside.append((after, f"{prefix}{_move_path(after, 0)}", given, played))
-    return beside
+def _move_after(
+    board: chess.Board, move: chess.Move, line: list[Any], index: int, prefix: str
+) -> _Beside | None:
+    """The move after the one at line[index], read as move on board, for the variations that
+    replace it, as _add_line has it; None if the line ends there."""
+    if index + 1 >= len(line):
+        return None
+    after = board.copy()
+    after.push(move)
+    following = _next_move(line[index + 2]["san"]) if index + 2 < len(line) else None
+    played = _read_notation_move(after, line[index + 1]["san"], following).move
+    given = _printed(line[index + 1]["san"])
+    return after, f"{prefix}{_move_path(after, 0)}", given, played
 
 
-def _places(
-    nearby: list[_Beside], reads: Callable[[chess.Board], tuple[chess.Move, str] | None]
-) -> list[_Place]:
-    """The moves among nearby in place of which a variation would be legal, each as its path, its
-    text and the variation's moves in SAN there, as reads gives them: reads takes the position
-    before the move and gives the variation's first move and its moves in SAN, or None if the
-    variation does not read from it. A place where the first move is the one played there is no
-    alternative to it, and is left out."""
-    places = []
-    for board, path, text, played in nearby:
-        read = reads(board)
-        if read is not None and read[0] != played:
-            places.append((path, text, read[1]))
-    return places
+def _place_after(
+    beside: _Beside | None, reads: Callable[[chess.Board], tuple[chess.Move, str] | None]
+) -> _Place | None:
+    """The move after, if a variation would be legal in place of it, as its path, its text and the
+    variation's moves in SAN there, as reads gives them: reads takes the position before the move
+    and gives the variation's first move and its moves in SAN, or None if the variation does not
+    read from it. A place where the first move is the one played there is no alternative to it,
+    and is left out."""
+    if beside is None:
+        return None
+    board, path, text, played = beside
+    read = reads(board)
+    if read is None or read[0] == played:
+        return None
+    return path, text, read[1]
 
 
 def _reads_through(board: chess.Board, texts: list[str]) -> tuple[chess.Move, str] | None:
@@ -1705,18 +1692,18 @@ def build_pgn(
 
     Returns ok; pgn, the game as built, up to any illegal move; errors, each with the path of the
     move that is not legal, whose number is not its own, or whose comment gives a picture no move
-    reads ("comment" for the game's comment), the move, why, and, for a move that is not legal,
-    the legal moves there, and for a variation that is not legal, any neighbouring move in place
-    of which it would be legal; and pictures, when the moves give any, each picture read with its
-    piece, as far as the moves are legal. A path names moves as the game numbers them: from the
-    initial position "1b" is Black's first move and "3w/v1/3b" the second move of the first
-    variation on White's third; from a FEN at move 30 with White to move, the first move is
-    "30w". With a name, instead of pgn: saved, the name, or null if the game was not saved;
-    replaced, whether it replaced a game saved before; outline, the game's moves with each
+    reads ("comment" for the game's comment), the move, why, and, for a move that is not legal, the
+    legal moves there, and for a variation that is not legal, the move after the one it is given on,
+    if the variation would be legal in place of that move; and pictures, when the moves give any,
+    each picture read with its piece, as far as the moves are legal. A path names moves as the game
+    numbers them: from the initial position "1b" is Black's first move and "3w/v1/3b" the second
+    move of the first variation on White's third; from a FEN at move 30 with White to move, the
+    first move is "30w". With a name, instead of pgn: saved, the name, or null if the game was not
+    saved; replaced, whether it replaced a game saved before; outline, the game's moves with each
     comment cut to its first five words, to check where each comment sits; plies, variations and
-    comments, as check_pgn counts them; and, when a part replaced comments, replaced_comments,
-    each as {path, comment}. With notation, readings lists each move read with a note, as {path,
-    printed, san, notes}.
+    comments, as check_pgn counts them; and, when a part replaced comments, replaced_comments, each
+    as {path, comment}. With notation, readings lists each move read with a note, as {path, printed,
+    san, notes}.
     """
     check_notation(notation)
     whole = read_spec(spec)
@@ -2327,15 +2314,13 @@ def _add_line(
     prefix: str,
     errors: list[dict[str, Any]],
     reading: _Reading,
-    nearby: list[_Beside] | None = None,
+    beside: _Beside | None = None,
     comments: Callable[[Any, str], str] = _as_given,
 ) -> None:
     """Add the moves of line after parent, each move's variations after it, recording each move
-    that is not legal. nearby, for a variation: the moves beside the one it replaces, each as the
-    position before it, its path, its san and the move played there, to name in the error if a
-    move of the variation is not legal but the whole variation would be legal in place of one of
-    them."""
-    before: _Beside | None = None
+    that is not legal. beside, for a variation: the move after the one it replaces, as the position
+    before it, its path, its san and the move played there, to name in the error if a move of the
+    variation is not legal but the whole variation would be legal in place of it."""
     for index, move_spec in enumerate(line):
         board = parent.board()
         path = f"{prefix}{_move_path(board, 0)}"
@@ -2345,16 +2330,16 @@ def _add_line(
         except ValueError as error:
             unplayable = _unplayable(board, _printed(move_spec["san"]), error)
             unplayable["message"] += _other_reading(board, san + (suffix or ""), one_move=True)
-            if nearby and not any(isinstance(move["san"], _Unnumbered) for move in line):
-                fits = _places(nearby, lambda there: _plays_through(there, line, reading))
-                unplayable["message"] += _elsewhere(fits)
+            if not any(isinstance(move["san"], _Unnumbered) for move in line):
+                place = _place_after(beside, lambda there: _plays_through(there, line, reading))
+                unplayable["message"] += _elsewhere(place)
             errors.append({"path": path, **unplayable})
             return
         comment = comments(move_spec.get("comment", ""), path)
         child = parent.add_variation(move, comment=reading.text(comment), nags=nags)
         if why := reading.unread(comment):
             errors.append({"path": path, "move": _printed(move_spec["san"]), "message": why})
-        beside: list[_Beside] = [before] if before else []
+        next_beside: _Beside | None = None
         if move_spec.get("variations") and index + 1 < len(line):
             after = child.board()
             next_san = line[index + 1]["san"]
@@ -2365,30 +2350,32 @@ def _add_line(
                 )
             except ValueError:
                 played = None
-            beside.append((after, f"{prefix}{_move_path(after, 0)}", _printed(next_san), played))
+            next_beside = (
+                after,
+                f"{prefix}{_move_path(after, 0)}",
+                _printed(next_san),
+                played,
+            )
         for number, variation in enumerate(move_spec.get("variations", []), start=1):
-            _add_line(parent, variation, f"{path}/v{number}/", errors, reading, beside, comments)
-        before = (board, path, _printed(move_spec["san"]), move)
+            _add_line(
+                parent, variation, f"{path}/v{number}/", errors, reading, next_beside, comments
+            )
         parent = child
 
 
-def _elsewhere(fits: list[_Place]) -> str:
-    """What to add to the error of a variation that is not legal: with fits, PGN's branching and the
-    places they name; without, nothing. Legality is all the tool can check, not whether the book
+def _elsewhere(place: _Place | None) -> str:
+    """What to add to the error of a variation that is not legal: with a place, PGN's branching and
+    the place it names; without, nothing. Legality is all the tool can check, not whether the book
     means the line there."""
-    return f". {_VARIATION_RULE} {_given_instead(fits)}" if fits else ""
+    return f". {_VARIATION_RULE} {_given_instead(place)}" if place else ""
 
 
-def _given_instead(fits: list[_Place]) -> str:
-    """The places where a line would be legal, with the SAN it reads as there if fits give one."""
-    where = " or on ".join(f"{path} {text}" for path, text, _ in fits)
-    read = ""
-    if len({sans for _, _, sans in fits}) == 1 and fits[0][2]:
-        read = f" and read as {fits[0][2]}"
-    elif fits[0][2]:
-        read = " and read " + " and ".join(f"on {path} as {sans}" for path, _, sans in fits)
+def _given_instead(place: _Place) -> str:
+    """The place where a line would be legal, with the SAN it reads as there if place gives one."""
+    path, text, sans = place
+    read = f" and read as {sans}" if sans else ""
     return (
-        f"Given on {where} instead, this line would be legal{read}, "
+        f"Given on {path} {text} instead, this line would be legal{read}, "
         "though legality alone does not say the book means it there"
     )
 
@@ -2396,8 +2383,8 @@ def _given_instead(fits: list[_Place]) -> str:
 def _plays_through(
     board: chess.Board, line: list[MoveSpec], reading: _Reading
 ) -> tuple[chess.Move, str] | None:
-    """The line's first move and "", as _places takes them, if the line plays through from board,
-    else None: a line in SAN needs no reading."""
+    """The line's first move and "", as _place_after takes them, if the line plays through from
+    board, else None: a line in SAN needs no reading."""
     board = board.copy(stack=False)
     first = None
     try:

@@ -463,10 +463,10 @@ def test_build_pgn_gives_no_other_places_for_a_variation_that_carries_its_number
         moves[1]["variations"] = [move_specs(*variation)]
         return moves
 
-    plain = _one_error(line(["Nf3"]))
+    plain = _one_error(line(["Nc3"]))
     assert "this line would be legal" in plain["message"]
-    numbered = _one_error(line(["1... Nf3"]))
-    assert (numbered["path"], numbered["move"]) == ("1b/v1/1b", "1... Nf3")
+    numbered = _one_error(line(["1... Nc3"]))
+    assert (numbered["path"], numbered["move"]) == ("1b/v1/1b", "1... Nc3")
     assert "this line would be legal" not in numbered["message"]
 
 
@@ -579,15 +579,33 @@ def test_build_pgn_names_the_next_move_on_which_a_misplaced_variation_would_be_l
     assert "1w e4" not in message  # on 1.e4 it would be 1.d4 exd4, which is not legal
 
 
-def test_build_pgn_names_the_move_before_on_which_a_misplaced_variation_would_be_legal() -> None:
-    # 1...e6, Black's alternative to 1...e5, given on White's 2.Nf3 instead.
+def test_build_pgn_names_no_move_before_on_which_a_misplaced_variation_would_be_legal() -> None:
+    # 1...e6, Black's alternative to 1...e5, given on White's 2.Nf3 instead: legal only in place
+    # of 1...e5, the move before, which no error names.
     line: list[MoveSpec] = [
         *move_specs("e4", "e5"),
         {"san": "Nf3", "variations": [move_specs("e6")]},
     ]
     result = build_pgn({"moves": line})
     assert [(e["path"], e["move"]) for e in result["errors"]] == [("2w/v1/2w", "e6")]
-    assert "Given on 1b e5 instead, this line would be legal" in result["errors"][0]["message"]
+    assert result["errors"][0]["message"] == (
+        "illegal san: 'e6' in rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2"
+    )
+
+
+def test_build_pgn_names_only_the_next_move_where_the_move_before_would_fit_too() -> None:
+    # 2...Nf6, Black's alternative to 2...Nc6, given on White's 2.Nf3 instead: legal in place of
+    # 1...e5 as well, and in place of 2...Nc6, the next move, which alone is named.
+    line: list[MoveSpec] = [
+        *move_specs("e4", "e5"),
+        {"san": "Nf3", "variations": [move_specs("Nf6")]},
+        {"san": "Nc6"},
+    ]
+    message = build_pgn({"moves": line})["errors"][0]["message"]
+    assert message.endswith(
+        "Given on 2b Nc6 instead, this line would be legal, though legality alone does not say "
+        "the book means it there"
+    )
 
 
 def test_build_pgn_names_the_move_for_a_capturing_variation_given_one_move_early() -> None:
