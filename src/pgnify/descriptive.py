@@ -447,6 +447,16 @@ def _split_marks(text: str) -> tuple[str, _Marks]:
     return core, _Marks(check, mate, en_passant, promotion, annotation)
 
 
+def castling_wing(text: str) -> str | None:
+    """The wing, "K" or "Q", that text names as a castling, as read_move reads it; None for a
+    castling that names no wing, and for text that is no castling."""
+    try:
+        pattern = _pattern(_split_marks(text)[0])
+    except _UnreadableError:
+        return None
+    return pattern.wing if isinstance(pattern, _Castle) else None
+
+
 def _pattern(core: str) -> _Castle | _Step:
     """The move's pattern, from its text without marks and spaces."""
     if O_O.fullmatch(core):

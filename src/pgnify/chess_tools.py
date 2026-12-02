@@ -148,7 +148,8 @@ def validate_moves(
     its SAN and the FEN after it and, with notation, its printed text and notes: a mark or the next
     move that settled which move was meant, a mark the position contradicts, or a hyphen left out;
     final_fen, the position reached; error, null when every move replays, else the index of the
-    first move that does not, the move, why, and the legal moves there in SAN and, with notation,
+    first move that does not, the move, why, and the legal moves there in SAN and, for a castling
+    that is not legal, the castling on the other side, if that is legal there, and, with notation,
     the candidates, the moves in SAN that fit; and pictures, when the line gives any, each picture
     read with its piece, as far as the line is legal.
     """
@@ -189,6 +190,8 @@ def validate_moves(
                 unplayable["message"] += f" ({_NEITHER_SIDE})"
             if not isinstance(moves, str) and (item := _item_of(moves, line, index)):
                 unplayable["message"] += _other_reading(board, item, one_move=False)
+            if isinstance(error, chess.IllegalMoveError):
+                unplayable["message"] += _other_castling(board, san)
             result |= {"ok": False, "error": {"index": index, **unplayable}}
             break
         played = board.san(move)
@@ -572,6 +575,8 @@ def _unread(board: chess.Board, reading: descriptive.Reading) -> dict[str, Any]:
     """The error of a printed move that does not read, as the tools give it: the move, why, the
     legal moves there in SAN, and the candidates, the moves in SAN that fit, if any."""
     error = _unplayable(board, reading.text, ValueError(reading.error))
+    if reading.error == descriptive.NO_FIT:
+        error["message"] += _other_castling(board, reading.text)
     if reading.candidates:
         error["message"] += _from_start(reading.wing_name) if reading.wing_name else _GIVE_SAN
         error["candidates"] = list(reading.candidates)
@@ -654,7 +659,10 @@ def _san_readings(board: chess.Board, item: str, strict: bool) -> list[descripti
                 raise ValueError(_wrong_side(marked, board.turn, san))
             move = _parse(board, san, marks=strict)
         except ValueError as error:
-            return [*readings, descriptive.Reading(san, error=str(error))]
+            why = str(error)
+            if isinstance(error, chess.IllegalMoveError):
+                why += _other_castling(board, san)
+            return [*readings, descriptive.Reading(san, error=why)]
         readings.append(descriptive.Reading(san, san=board.san(move), move=move))
         board.push(move)
     return readings
@@ -1028,6 +1036,24 @@ def _parse(board: chess.Board, san: str, marks: bool = True) -> chess.Move:
 def _unplayable(board: chess.Board, san: str, error: ValueError) -> dict[str, Any]:
     legal = sorted(board.san(move) for move in board.legal_moves)
     return {"move": san, "message": str(error), "legal_moves": legal}
+
+
+def _other_castling(board: chess.Board, text: str) -> str:
+    """The note to add to the refusal of text as a move that is not legal: if text is a castling
+    on a wing, and the castling on the other wing is legal on board, that castling. "" for any
+    other text, and where castling on text's own wing is legal."""
+    wing = descriptive.castling_wing(text)
+    castles = [move for move in board.legal_moves if board.is_castling(move)]
+    if (
+        wing is None
+        or not castles
+        or any(board.is_kingside_castling(move) == (wing == "K") for move in castles)
+    ):
+        return ""
+    return (
+        f"; castling on the other side, {board.san(castles[0])}, is legal here, though legality "
+        "alone does not say the book means it"
+    )
 
 
 def _other_reading(board: chess.Board, text: str, *, one_move: bool) -> str:
@@ -1693,7 +1719,8 @@ def build_pgn(
     Returns ok; pgn, the game as built, up to any illegal move; errors, each with the path of the
     move that is not legal, whose number is not its own, or whose comment gives a picture no move
     reads ("comment" for the game's comment), the move, why, and, for a move that is not legal, the
-    legal moves there, and for a variation that is not legal, the move after the one it is given on,
+    legal moves there, for a castling that is not legal, the castling on the other side, if that is
+    legal there, and for a variation that is not legal, the move after the one it is given on,
     if the variation would be legal in place of that move; and pictures, when the moves give any,
     each picture read with its piece, as far as the moves are legal. A path names moves as the game
     numbers them: from the initial position "1b" is Black's first move and "3w/v1/3b" the second
@@ -2330,6 +2357,8 @@ def _add_line(
         except ValueError as error:
             unplayable = _unplayable(board, _printed(move_spec["san"]), error)
             unplayable["message"] += _other_reading(board, san + (suffix or ""), one_move=True)
+            if isinstance(error, chess.IllegalMoveError):
+                unplayable["message"] += _other_castling(board, san)
             if not any(isinstance(move["san"], _Unnumbered) for move in line):
                 place = _place_after(beside, lambda there: _plays_through(there, line, reading))
                 unplayable["message"] += _elsewhere(place)
