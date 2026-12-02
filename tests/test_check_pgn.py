@@ -36,7 +36,7 @@ def test_check_pgn_passes_what_build_pgn_builds() -> None:
         "moves": [
             {"san": "Nh7+", "nags": [1]},
             {"san": "Kg7", "variations": [[{"san": "Ke7"}, {"san": "Nxf6", "comment": "Also."}]]},
-            {"san": "Nxf6", "comment": "White is up a queen (9 points) for a knight."},
+            {"san": "Nxf6", "comment": "White wins the queen for the knight."},
         ],
     }
     assert check_pgn(build_pgn(spec)["pgn"])["ok"] is True

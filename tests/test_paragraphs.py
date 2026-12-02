@@ -170,8 +170,8 @@ def test_a_figurine_the_layout_prints_at_the_foot_of_a_page_begins_no_block(tmp_
         )
         after = "".join(f"<p>Next {n} text of the following page.</p>" for n in range(60))
         return (
-            f"{prose}<p>White might continue developing by 10.</p>"
-            f"<p>{figurine} c1 and only then consider the knight.</p>{after}"
+            f"{prose}<p>Soon White may continue by 10.</p>"
+            f"<p>{figurine} c1 and after that the knight can head for d2.</p>{after}"
         )
 
     book = foot(tmp_path, range(10, 18), body)

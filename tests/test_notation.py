@@ -801,7 +801,7 @@ def test_the_served_text_says_what_notation_reads_and_where_to_start() -> None:
         "descriptive notation, and report where they stop being legal."
     )
     assert (
-        'Two moves the layout runs together, as "10. P \u00d7 PP \u00d7 P", are split where '
+        'Two moves the layout runs together, as "12. Kt \u00d7 BP \u00d7 Kt", are split where '
         "exactly one split gives moves by their form alone."
     ) in checked
     assert (
@@ -1051,21 +1051,19 @@ def test_a_printed_annotation_with_no_nag_is_refused_by_both_tools() -> None:
         assert message == "the printed '!!!?' is not one of ! ? !! ?? !? ?!"
 
 
-# A queen capture fits three moves in check here, and K - K 3 can be played after only one of them.
-THREE_CAPTURES = "3n4/ppq2pp1/2p2k2/4p1p1/1PP1Q3/4PN1P/P4PP1/6K1 w - - 0 24"
+# A queen capture fits three moves in check here, and K - Kt 2 can be played after only one of them.
+THREE_CAPTURES = "1q6/2kp4/pp5p/3p1p2/p2Q4/3NP1NP/PPP2B2/1K6 w - - 0 31"
 CAPTURE_ROWS = [
-    "24. P - K R 4, P x P",
-    "25. Q x P ch, K - K 3",
-    "26. Q - Kt 4 ch, K - B 3",
-    "27. Q - Kt 5 ch, K - K 3",
-    "28. Q x P, Q - Q 3",
+    "31. P - Q B 4, P x P",
+    "32. Q x P ch, K - Kt 2",
+    "33. Q x P, Q - Q 3",
 ]
-CAPTURE_SANS = ["h4", "gxh4", "Qxh4+", "Ke6", "Qg4+", "Kf6", "Qg5+", "Ke6", "Qxg7", "Qd6"]
+CAPTURE_SANS = ["c4", "dxc4", "Qxc4+", "Kb7", "Qxa4", "Qd6"]
 CAPTURE_NOTES = {
-    2: "the next move, 'K - K 3', settled which of the moves that fit (Qxc6+, Qxe5+, Qxh4+) was "
-    "meant: it can be played only after Qxh4+",
-    8: "the next move, 'Q - Q 3', settled which of the moves that fit (Qxe5+, Qxg7) was meant: "
-    "it can be played only after Qxg7",
+    2: "the next move, 'K - Kt 2', settled which of the moves that fit (Qxb6+, Qxc4+, Qxd7+) was "
+    "meant: it can be played only after Qxc4+",
+    4: "the next move, 'Q - Q 3', settled which of the moves that fit (Qxa4, Qxa6+) was meant: "
+    "it can be played only after Qxa4",
 }
 # White's rooks on a1 and h1 can both go to d1; Black's rook on a8 can capture White's rook on a1,
 # if it stays there.
@@ -1075,8 +1073,8 @@ TWO_ROOKS = "r5k1/8/8/8/8/8/4K3/R6R w - - 0 1"
 ONLY_BLACK_READS = "r5k1/8/8/8/3R4/3P3K/8/R6R"
 
 
-def _notes(result: dict[str, Any]) -> dict[int, str]:
-    return {index: ply["notes"][0] for index, ply in enumerate(result["plies"]) if ply["notes"]}
+def _notes(result: dict[str, Any]) -> dict[int, list[str]]:
+    return {index: ply["notes"] for index, ply in enumerate(result["plies"]) if ply["notes"]}
 
 
 def _typed(*texts: str) -> list[Any]:
@@ -1088,17 +1086,17 @@ def test_validate_moves_settles_a_move_that_fits_several_by_the_next_move() -> N
         result = validate_moves(THREE_CAPTURES, moves, notation=DESCRIPTIVE)
         assert result["ok"] is True, result["error"]
         assert _plies(result) == CAPTURE_SANS
-        assert _notes(result) == CAPTURE_NOTES
+        assert _notes(result) == {index: [note] for index, note in CAPTURE_NOTES.items()}
 
 
 def test_validate_moves_settles_by_the_first_move_of_the_next_list_item() -> None:
-    items = ["24. P - K R 4", "P x P", "25. Q x P ch", "K - K 3"]
+    items = ["31. P - Q B 4", "P x P", "32. Q x P ch", "K - Kt 2"]
     result = validate_moves(THREE_CAPTURES, items, notation=DESCRIPTIVE)
     assert result["ok"] is True, result["error"]
-    assert _plies(result) == ["h4", "gxh4", "Qxh4+", "Ke6"]
-    assert _notes(result) == {2: CAPTURE_NOTES[2]}
+    assert _plies(result) == ["c4", "dxc4", "Qxc4+", "Kb7"]
+    assert _notes(result) == {2: [CAPTURE_NOTES[2]]}
     # The next item may be SAN, and an empty item between is passed over.
-    for next_items in (["Ke6"], ["", "K - K 3"]):
+    for next_items in (["Kb7"], ["", "K - Kt 2"]):
         result = validate_moves(THREE_CAPTURES, [*items[:3], *next_items], notation=DESCRIPTIVE)
         assert result["ok"] is True, result["error"]
         assert 2 in _notes(result)
@@ -1140,60 +1138,49 @@ def test_a_placement_alone_keeps_the_side_that_reads_without_the_next_move() -> 
 
 def test_a_placement_alone_falls_back_to_the_side_the_next_move_settles() -> None:
     placement = THREE_CAPTURES.split()[0]
-    moves = ["P - K R 4, P x P", "Q x P ch", "K - K 3"]
+    moves = ["P - Q B 4, P x P", "Q x P ch", "K - Kt 2"]
     result = validate_moves(placement, moves, notation=DESCRIPTIVE)
     assert result["ok"] is True, result["error"]
     assert result["side_to_move_basis"] == "deduced"
-    assert _plies(result) == ["h4", "gxh4", "Qxh4+", "Ke6"]
+    assert _plies(result) == ["c4", "dxc4", "Qxc4+", "Kb7"]
 
 
 def test_build_pgn_settles_a_move_that_fits_several_by_the_next_move_of_its_line() -> None:
-    texts = _typed(
-        "P - K R 4",
-        "P x P",
-        "Q x P ch",
-        "K - K 3",
-        "Q - Kt 4 ch",
-        "K - B 3",
-        "Q - Kt 5 ch",
-        "K - K 3",
-        "Q x P",
-        "Q - Q 3",
-    )
+    texts = _typed("P - Q B 4", "P x P", "Q x P ch", "K - Kt 2", "Q x P", "Q - Q 3")
     result = build_pgn({"start_fen": THREE_CAPTURES, "moves": texts}, notation=DESCRIPTIVE)
     assert result["ok"] is True, result["errors"]
     assert _sans(result["pgn"]) == CAPTURE_SANS
     assert result["readings"] == [
-        {"path": "25w", "printed": "Q x P ch", "san": "Qxh4+", "notes": [CAPTURE_NOTES[2]]},
-        {"path": "28w", "printed": "Q x P", "san": "Qxg7", "notes": [CAPTURE_NOTES[8]]},
+        {"path": "32w", "printed": "Q x P ch", "san": "Qxc4+", "notes": [CAPTURE_NOTES[2]]},
+        {"path": "33w", "printed": "Q x P", "san": "Qxa4", "notes": [CAPTURE_NOTES[4]]},
     ]
 
 
 def test_build_pgn_settles_a_variations_move_by_the_variations_own_next_move() -> None:
-    line = _typed("P - K R 4", "P x P", "Q x P ch", "K - K 3")
+    line = _typed("P - Q B 4", "P x P", "Q x P ch", "K - Kt 2")
     spec: Any = {
         "start_fen": THREE_CAPTURES,
-        "moves": [{"san": "h4", "variations": [line]}, {"san": "gxh4"}],
+        "moves": [{"san": "c4", "variations": [line]}, {"san": "dxc4"}],
     }
     result = build_pgn(spec, notation=DESCRIPTIVE)
     assert result["ok"] is True, result["errors"]
     assert result["readings"] == [
-        {"path": "24w/v1/25w", "printed": "Q x P ch", "san": "Qxh4+", "notes": [CAPTURE_NOTES[2]]}
+        {"path": "31w/v1/32w", "printed": "Q x P ch", "san": "Qxc4+", "notes": [CAPTURE_NOTES[2]]}
     ]
 
 
 def test_build_pgn_does_not_settle_a_variations_last_move_by_the_main_lines_next() -> None:
-    # The main line goes on with the move that can be played after Qxh4+ only.
-    line = _typed("P - K R 4", "P x P", "Q x P ch")
+    # The main line goes on with the move that can be played after Qxc4+ only.
+    line = _typed("P - Q B 4", "P x P", "Q x P ch")
     spec: Any = {
         "start_fen": THREE_CAPTURES,
-        "moves": [{"san": "h4", "variations": [line]}, *_typed("gxh4", "Qxh4+", "Ke6")],
+        "moves": [{"san": "c4", "variations": [line]}, *_typed("dxc4", "Qxc4+", "Kb7")],
     }
     result = build_pgn(spec, notation=DESCRIPTIVE)
     assert result["ok"] is False
     (error,) = result["errors"]
-    assert (error["path"], error["move"]) == ("24w/v1/25w", "Q x P ch")
-    assert error["candidates"] == ["Qxc6+", "Qxe5+", "Qxh4+"]
+    assert (error["path"], error["move"]) == ("31w/v1/32w", "Q x P ch")
+    assert error["candidates"] == ["Qxb6+", "Qxc4+", "Qxd7+"]
 
 
 def test_build_pgn_reads_a_next_move_given_as_san_in_turn() -> None:
@@ -1215,31 +1202,30 @@ def test_build_pgn_keeps_the_error_where_the_next_move_is_not_read_in_turn(next_
     assert "readings" not in result
 
 
-# The first 18 moves of Chess Fundamentals, Part II Game 3, as the book prints them, and the
-# position they reach, in which both White rooks stand on the queen's wing: the rook from Q R 1, and
-# the one from K R 1 on Q 1.
+# A game's first 18 moves as a book prints them, and the position they reach, in which both White
+# rooks stand on the queen's wing: the rook from Q R 1, and the one from K R 1 on Q 1.
 GAME_TO_18 = [
     "1. P - Q 4 Kt - K B 3",
-    "2. Kt - K B 3 P - Q 3",
-    "3. B - Kt 5 Q Kt - Q 2",
-    "4. P - K 3 P - K 4",
-    "5. Kt - B 3 P - B 3",
-    "6. B - Q 3 B - K 2",
-    "7. Q - K 2 Q - R 4",
-    "8. O - O Kt - B 1",
-    "9. K R - Q 1 B - Kt 5",
-    "10. P - K R 3 B - R 4",
-    "11. P x P P x P",
-    "12. Kt - K 4 Kt x Kt",
-    "13. B x B K x B",
-    "14. B x Kt B - Kt 3",
-    "15. Q - B 4 Kt - K 3",
-    "16. P - Q Kt 4 Q - B 2",
-    "17. B x B R P x B",
-    "18. Q - K 4 K - B 3",
+    "2. P - Q B 4 P - K 3",
+    "3. P - K Kt 3 P - Q 4",
+    "4. B - Kt 2 B - K 2",
+    "5. Kt - K B 3 O - O",
+    "6. O - O Q Kt - Q 2",
+    "7. Q - B 2 P - B 3",
+    "8. B - B 4 P - Q Kt 3",
+    "9. Kt - B 3 B - Kt 2",
+    "10. K R - Q 1 P - Q R 3",
+    "11. Kt - K 5 P - Q Kt 4",
+    "12. P - Q Kt 3 Kt - K R 4",
+    "13. B - K 3 B - Q 3",
+    "14. Kt x Kt Q x Kt",
+    "15. P - B 5 B - B 2",
+    "16. P - Q Kt 4 P - K B 4",
+    "17. P - Q R 4 K - R 1",
+    "18. P x P Q B P x P",
 ]
-AFTER_18 = "r6r/ppq2pp1/2p1nkp1/4p3/1P2Q3/4PN1P/P1P2PP1/R2R2K1 w - - 2 19"
-THEN = ["19. R - Q 3", "19. ........ Q R - Q 1", "20. Q R - Q 1", "P - K Kt 4"]
+AFTER_18 = "r4r1k/1bbq2pp/p3p3/1pPp1p1n/1P1P4/2N1B1P1/2Q1PPBP/R2R2K1 w - - 0 19"
+THEN = ["19. R - Q 3", "19. ........ Q R - B 1", "20. Q R - Q 1", "P - K R 3"]
 FROM_START = (
     'more than one legal move fits; "Q R" names a piece by the wing it stood on in the position '
     "these moves start from, and more than one stood there: give the game's moves from where the "
@@ -1254,7 +1240,7 @@ def test_a_wing_naming_several_pieces_from_a_fen_says_to_give_the_moves_from_the
     assert (error["index"], error["move"]) == (2, "Q R - Q 1")
     assert error["message"] == FROM_START
     assert error["candidates"] == ["Rad1", "Rdd1"]
-    typed = _typed("R - Q 3", "Q R - Q 1", "Q R - Q 1", "P - K Kt 4")
+    typed = _typed("R - Q 3", "Q R - B 1", "Q R - Q 1", "P - K R 3")
     built = build_pgn({"start_fen": AFTER_18, "moves": typed}, notation=DESCRIPTIVE)
     assert built["ok"] is False
     (refused,) = built["errors"]
@@ -1266,7 +1252,7 @@ def test_the_same_moves_from_the_start_read_the_rook_that_began_on_the_wing() ->
     result = validate_moves("start", [*GAME_TO_18, *THEN], notation=DESCRIPTIVE)
     assert result["ok"] is True, result["error"]
     assert result["plies"][35]["fen"] == AFTER_18
-    assert _plies(result)[-4:] == ["Rd3", "Rad8", "Rad1", "g5"]
+    assert _plies(result)[-4:] == ["Rd3", "Rac8", "Rad1", "h6"]
 
 
 def test_other_refusals_keep_the_text_that_says_only_to_give_the_move_in_san() -> None:

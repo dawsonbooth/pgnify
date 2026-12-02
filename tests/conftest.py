@@ -168,8 +168,8 @@ def lone_picture(tmp_path_factory: pytest.TempPathFactory) -> Path:
         f"<p>Line {line} of the plain prose that fills the page up.</p>" for line in range(14)
     )
     body += (
-        '<p>White might continue developing <img src="board.png" alt="R"/> by 10 '
-        '<img src="board.png" alt="R"/> c1 and only then consider the knight manoeuvre.</p>'
+        '<p>Soon White may activate the <img src="board.png" alt="R"/> by 10 '
+        '<img src="board.png" alt="R"/> c1 and after that the knight can head for d2.</p>'
     )
     body += "".join(f"<p>Next {line} text of the following page.</p>" for line in range(60))
     return write_text_epub(tmp_path_factory.mktemp("epub") / "lone-picture.epub", body)

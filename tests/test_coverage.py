@@ -14,8 +14,8 @@ from pgnify.coverage import coverage, scope_pages
 from pgnify.report import OCR_DERIVED, report
 
 PLANS = (
-    "Strategy is the purposeful pursuit of a simple goal, to gain an advantage of some sort "
-    "over your opponent before the middlegame begins."
+    "A plan is the steady pursuit of a single aim, such as an advantage in space, from early in "
+    "the game until the endgame."
 )
 KNIGHTS = (
     "A knight needs an advanced support point that no enemy pawn can ever attack, or it will "

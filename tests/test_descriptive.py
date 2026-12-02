@@ -890,11 +890,11 @@ DISCOVERED_CHECK = "1k6/p7/8/1N3N2/8/8/8/1R4K1 w - - 0 1"
 BOTH_ROOKS = ("Rad1", "Rhd1")
 # White's knights on b5 and f5 can both go to d6; Black's pawns on e6 and g6 attack f5 only.
 TWO_KNIGHTS = "7k/8/4p1p1/1N3N2/8/8/8/K7 w - - 0 1"
-# A queen capture fits three moves in check here, and K - K 3 can be played after only one of them.
-THREE_CAPTURES = "3n4/ppq2pp1/2p2k2/4p1p1/1PP1Q3/4PN1P/P4PP1/6K1 w - - 0 24"
-# Here a queen capture fits four moves, of which three give check and Qxh7 does not; K - K 3 can be
-# played after Qxh4+ and after Qxh7, and Q - Q 2 only after Qxh7.
-FOUR_CAPTURES = "3n4/ppq3pp/2p2k2/4p3/1PP1Q2p/4PN2/P4PP1/6K1 w - - 0 25"
+# A queen capture fits three moves in check here, and K - Kt 2 can be played after only one of them.
+THREE_CAPTURES = "1q6/2kp4/pp5p/3p1p2/p2Q4/3NP1NP/PPP2B2/1K6 w - - 0 31"
+# Here a queen capture fits four moves, of which three give check and Qxa4 does not; K - Kt 2 can be
+# played after Qxc3+ and after Qxa4, and Q - Q 1 only after Qxa4.
+FOUR_CAPTURES = "1q6/2kp4/pp5p/5p2/p2Q4/2pNP1NP/PP3B2/1K6 w - - 0 32"
 
 
 def _settled_note(fit: str, next_move: str, san: str) -> str:
@@ -924,38 +924,38 @@ def test_the_next_move_settles_across_rows_and_within_a_row() -> None:
 
 def test_the_next_move_settles_a_move_that_fits_three() -> None:
     board = chess.Board(THREE_CAPTURES)
-    readings = read_line(board, "24. P - K R 4, P x P; 25. Q x P ch, K - K 3")
-    assert [reading.san for reading in readings] == ["h4", "gxh4", "Qxh4+", "Ke6"]
-    assert readings[2].notes == (_settled_note("Qxc6+, Qxe5+, Qxh4+", "K - K 3", "Qxh4+"),)
+    readings = read_line(board, "31. P - Q B 4, P x P; 32. Q x P ch, K - Kt 2")
+    assert [reading.san for reading in readings] == ["c4", "dxc4", "Qxc4+", "Kb7"]
+    assert readings[2].notes == (_settled_note("Qxb6+, Qxc4+, Qxd7+", "K - Kt 2", "Qxc4+"),)
 
 
 def test_only_moves_that_agree_with_the_marks_are_tried() -> None:
     board = chess.Board(FOUR_CAPTURES)
-    assert read_move(board, "Q x P").candidates == ("Qxc6+", "Qxe5+", "Qxh4+", "Qxh7")
-    assert read_move(board, "Q x P ch").candidates == ("Qxc6+", "Qxe5+", "Qxh4+", "Qxh7")
-    reading, _ = read_line(board, "25. Q x P ch, K - K 3")
-    assert reading.san == "Qxh4+"
-    assert reading.notes == (_settled_note("Qxc6+, Qxe5+, Qxh4+", "K - K 3", "Qxh4+"),)
+    assert read_move(board, "Q x P").candidates == ("Qxa4", "Qxb6+", "Qxc3+", "Qxd7+")
+    assert read_move(board, "Q x P ch").candidates == ("Qxa4", "Qxb6+", "Qxc3+", "Qxd7+")
+    reading, _ = read_line(board, "32. Q x P ch, K - Kt 2")
+    assert reading.san == "Qxc3+"
+    assert reading.notes == (_settled_note("Qxb6+, Qxc3+, Qxd7+", "K - Kt 2", "Qxc3+"),)
 
 
 def test_a_mark_that_rules_out_the_only_move_the_next_move_fits_leaves_the_error() -> None:
     board = chess.Board(FOUR_CAPTURES)
-    unmarked, _ = read_line(board, "25. Q x P, Q - Q 2")
-    assert unmarked.san == "Qxh7"
-    marked, *_ = read_line(board, "25. Q x P ch, Q - Q 2")
+    unmarked, _ = read_line(board, "32. Q x P, Q - Q 1")
+    assert unmarked.san == "Qxa4"
+    marked, *_ = read_line(board, "32. Q x P ch, Q - Q 1")
     assert marked.move is None
     assert marked.error == "more than one legal move fits"
-    assert marked.candidates == ("Qxc6+", "Qxe5+", "Qxh4+", "Qxh7")
+    assert marked.candidates == ("Qxa4", "Qxb6+", "Qxc3+", "Qxd7+")
 
 
 def test_no_move_agreeing_with_every_mark_leaves_the_error() -> None:
-    # "ch" leaves three checks, of which K - K 3 settles one; with "mate" too, no move agrees with
+    # "ch" leaves three checks, of which K - Kt 2 settles one; with "mate" too, no move agrees with
     # every mark, so the next move is not tried.
     board = chess.Board(FOUR_CAPTURES)
-    assert read_line(board, "25. Q x P ch, K - K 3")[0].san == "Qxh4+"
-    reading, *_ = read_line(board, "25. Q x P ch mate, K - K 3")
+    assert read_line(board, "32. Q x P ch, K - Kt 2")[0].san == "Qxc3+"
+    reading, *_ = read_line(board, "32. Q x P ch mate, K - Kt 2")
     assert reading.move is None
-    assert reading.candidates == ("Qxc6+", "Qxe5+", "Qxh4+", "Qxh7")
+    assert reading.candidates == ("Qxa4", "Qxb6+", "Qxc3+", "Qxd7+")
     # Neither rook move gives check; R x R can be played after Rhd1 only.
     reading, *_ = read_line(chess.Board(TWO_ROOKS), "1. R - Q 1 ch; R x R")
     assert reading.move is None and reading.candidates == BOTH_ROOKS
@@ -1034,9 +1034,9 @@ def test_a_next_move_named_by_its_wing_is_read_on_the_game_so_far() -> None:
 
 
 def test_a_wing_naming_two_pieces_is_named_in_the_refusal_from_a_fen() -> None:
-    board = chess.Board("r6r/ppq2pp1/2p1nkp1/4p3/1P2Q3/4PN1P/P1P2PP1/R2R2K1 w - - 2 19")
+    board = chess.Board("r4r1k/1bbq2pp/p3p3/1pPp1p1n/1P1P4/2N1B1P1/2Q1PPBP/R2R2K1 w - - 0 19")
     board.push_san("Rd3")
-    board.push_san("Rad8")
+    board.push_san("Rac8")
     reading = read_move(board, "Q R - Q 1")
     assert reading.candidates == ("Rad1", "Rdd1")
     assert reading.wing_name == "Q R"

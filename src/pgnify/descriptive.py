@@ -225,13 +225,13 @@ def read_line(
 ) -> list[Reading]:
     """Read a printed line of moves from a board, each on the board the moves before it make.
 
-    Moves are numbered or not, as "1 R - R 7, K - Kt 1; 2 K - Kt 2." and "3... K - Kt 5"; a comma
+    Moves are numbered or not, as "1 R - Q 7, K - R 1; 2 K - Kt 2." and "3... K - Kt 5"; a comma
     or a semicolon ends a move; and a move may run across a line break. A number with one period
     or none before a move marks White's move, and one with a run of periods, "3..." or "3. . .",
     marks Black's; it must mark the side to move. Two moves printed side by side, as in
     "1. P - K 4      P - K 4", read as White's and Black's, unless the row splits into moves in
     more than one way: then it is refused, naming the splits. A row splits at spaces and between
-    any two characters, as a table's cells run together in "10. P x PP x P"; it is read when
+    any two characters, as a table's cells run together in "12. Kt x BP x Kt"; it is read when
     exactly one way of splitting it gives moves by their form alone, never by legality.
     "Resigns", "Draw" and "Wins" end a row's moves. A move that fits several legal moves is read
     as read_move reads it, with the next move of the line as following; the line's last move has

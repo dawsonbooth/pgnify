@@ -436,7 +436,7 @@ def test_a_copy_over_a_page_that_ends_with_a_known_figurine_is_refused_not_joine
         _Pages(str(lone_picture), {picture: "R"}) as pages,
         pytest.raises(ValueError, match="page 1 ends with R: "),
     ):
-        copy_passage(pages, {"page": 1, "from": "White might", "to": "Rc1 and"})
+        copy_passage(pages, {"page": 1, "from": "Soon White", "to": "Rc1 and"})
 
 
 def test_lines_join_where_a_known_figurine_ends_one_and_a_square_begins_the_next() -> None:

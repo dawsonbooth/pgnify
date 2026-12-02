@@ -34,7 +34,7 @@ PARAGRAPHS = [
     "Then 31...Kg7, then 32 Qe5+",  # 15
     "3.Bb5 a6 4.Ba4",  # 16
     "Resigns.",  # 17
-    "At last Black is on his way to a definite material advantage.",  # 18
+    "Black has plenty of room and a clear extra pawn.",  # 18
     "K - R 1 best",  # 19
 ]
 
@@ -527,13 +527,11 @@ def test_a_suffix_annotation_standing_apart_reaches_the_games_nag(tmp_path: Path
 
 
 def test_words_after_a_result_word_in_a_row_are_refused_naming_them() -> None:
-    with pytest.raises(ValueError, match="no move: 'Of course the text move is pretty'"):
-        split_copied_moves(
-            "25. Q \u00d7 R ! Resigns. Of course the text move is pretty", "descriptive"
-        )
-    with pytest.raises(ValueError, match="no move: 'Of course'"):
-        split_copied_moves("Resigns. Of course", "descriptive")
-    assert split_copied_moves("25. Q \u00d7 R ! Resigns.", "descriptive") == ["25. Q \u00d7 R !"]
+    with pytest.raises(ValueError, match="no move: 'The mate cannot be stopped'"):
+        split_copied_moves("31. R \u00d7 P ! Resigns. The mate cannot be stopped", "descriptive")
+    with pytest.raises(ValueError, match="no move: 'The mate'"):
+        split_copied_moves("Resigns. The mate", "descriptive")
+    assert split_copied_moves("31. R \u00d7 P ! Resigns.", "descriptive") == ["31. R \u00d7 P !"]
 
 
 @pytest.mark.parametrize(
@@ -552,8 +550,8 @@ def test_a_result_word_that_ends_a_copy_of_san_is_left_out_with_the_number_befor
 
 
 def test_words_after_a_result_word_in_a_copy_of_san_are_refused_naming_them() -> None:
-    with pytest.raises(ValueError, match="no move: 'Of', 'course'"):
-        split_copied_moves("1.e4 e5 Resigns. Of course", None)
+    with pytest.raises(ValueError, match="no move: 'The', 'mate'"):
+        split_copied_moves("1.e4 e5 Resigns. The mate", None)
 
 
 @pytest.mark.parametrize(
@@ -666,17 +664,17 @@ def test_text_that_splits_into_two_moves_in_more_than_one_way_is_no_move() -> No
 
 def test_the_texts_that_are_no_move_are_shown_up_to_eight_and_the_rest_counted() -> None:
     with pytest.raises(ValueError) as error:
-        split_copied_moves("At last Black is on his way to a draw", None)
+        split_copied_moves("In the end Black must be content with a draw", None)
     message = str(error.value)
     assert message.startswith(
-        "holds text that is no move: 'At', 'last', 'Black', 'is', 'on', 'his', 'way', 'to', "
+        "holds text that is no move: 'In', 'the', 'end', 'Black', 'must', 'be', 'content', 'with', "
         "and 2 more. Where the copy gives moves the book sets apart from its prose"
     )
     assert "'draw'" not in message
 
 
 def test_a_text_that_is_no_move_is_shown_cut_to_forty_characters() -> None:
-    clause = "At last Black is on his way to obtain full development and more"
+    clause = "Soon Black has plenty of room to complete his development"
     with pytest.raises(ValueError) as error:
         split_copied_moves(clause, "descriptive")
     assert str(error.value).startswith(f"holds text that is no move: '{clause[:40]}…'. ")
@@ -684,7 +682,7 @@ def test_a_text_that_is_no_move_is_shown_cut_to_forty_characters() -> None:
 
 def test_the_cause_of_text_that_is_no_move_comes_from_all_its_texts_not_only_those_shown() -> None:
     with pytest.raises(ValueError) as error:
-        split_copied_moves("At last Black is on his way to ♘f3", None)
+        split_copied_moves("After that Black has nothing better than to play ♘f3", None)
     message = str(error.value)
     assert "♘f3" not in message
     assert "A figurine printed as a character is no move: give its letter in pieces" in message
@@ -720,41 +718,41 @@ def test_the_moves_of_a_copy_with_a_fix_count_as_typed(book: Path, tmp_path: Pat
     assert written["copied_counts"] == [{"name": "a", "copied": 2, "moves": 4}]
 
 
-# "Q x P ch" fits three moves here, and "K - K 3" can be played after only one of them.
-THREE_CAPTURES = "3n4/ppq2pp1/2p2k2/4p1p1/1PP1Q3/4PN1P/P4PP1/6K1 w - - 0 24"
+# "Q x P ch" fits three moves here, and "K - Kt 2" can be played after only one of them.
+THREE_CAPTURES = "1q6/2kp4/pp5p/3p1p2/p2Q4/3NP1NP/PPP2B2/1K6 w - - 0 31"
 
 
 def test_a_copied_move_that_fits_several_is_settled_by_the_next_move_of_a_copy(
     tmp_path: Path,
 ) -> None:
-    book = _book(tmp_path, "24. P - K R 4", "P x P", "25. Q x P ch", "K - K 3")
+    book = _book(tmp_path, "31. P - Q B 4", "P x P", "32. Q x P ch", "K - Kt 2")
     for moves in (
         [_copied({"paragraph": [1, 4]})],
         [_copied({"paragraph": [1, 3]}), _copied({"paragraph": 4})],
-        [_copied({"paragraph": [1, 3]}), {"san": "K - K 3"}],
+        [_copied({"paragraph": [1, 3]}), {"san": "K - Kt 2"}],
     ):
         result = _built(book, {"start_fen": THREE_CAPTURES, "moves": moves}, notation="descriptive")
         assert result["ok"], result["errors"]
-        assert _moves(result) == "24. h4 gxh4 25. Qxh4+ Ke6 *"
+        assert _moves(result) == "31. c4 dxc4 32. Qxc4+ Kb7 *"
         (reading,) = result["readings"]
-        assert (reading["path"], reading["san"]) == ("25w", "Qxh4+")
-        assert "it can be played only after Qxh4+" in reading["notes"][0]
+        assert (reading["path"], reading["san"]) == ("32w", "Qxc4+")
+        assert "it can be played only after Qxc4+" in reading["notes"][0]
 
 
 def test_a_copy_ending_on_a_move_that_fits_several_is_refused(tmp_path: Path) -> None:
-    book = _book(tmp_path, "24. P - K R 4", "P x P", "25. Q x P ch", "K - K 3")
+    book = _book(tmp_path, "31. P - Q B 4", "P x P", "32. Q x P ch", "K - Kt 2")
     moves = [_copied({"paragraph": [1, 3]})]
     result = _built(book, {"start_fen": THREE_CAPTURES, "moves": moves}, notation="descriptive")
     assert not result["ok"]
     (error,) = result["errors"]
-    assert (error["path"], error["candidates"]) == ("25w", ["Qxc6+", "Qxe5+", "Qxh4+"])
+    assert (error["path"], error["candidates"]) == ("32w", ["Qxb6+", "Qxc4+", "Qxd7+"])
 
 
 def test_a_copied_wing_naming_two_pieces_from_a_fen_gets_the_from_start_refusal(
     tmp_path: Path,
 ) -> None:
-    fen = "r6r/ppq2pp1/2p1nkp1/4p3/1P2Q3/4PN1P/P1P2PP1/R2R2K1 w - - 2 19"
-    book = _book(tmp_path, "19. R - Q 3", "Q R - Q 1", "20. Q R - Q 1", "P - K Kt 4")
+    fen = "r4r1k/1bbq2pp/p3p3/1pPp1p1n/1P1P4/2N1B1P1/2Q1PPBP/R2R2K1 w - - 0 19"
+    book = _book(tmp_path, "19. R - Q 3", "Q R - B 1", "20. Q R - Q 1", "P - K R 3")
     moves = [_copied({"paragraph": [1, 4]})]
     result = _built(book, {"start_fen": fen, "moves": moves}, notation="descriptive")
     assert not result["ok"]

@@ -714,9 +714,9 @@ def test_a_copy_across_a_page_that_ends_with_a_picture_is_refused(
     mark = _lines(lone_picture, 1)[-1].strip()
     (identifier,) = re.findall(r"^\[picture \d+: ([0-9a-f]{6})\]$", mark)
     assert f": {identifier}]" in _lines(lone_picture, 2)[0]
-    across: Copy = {"page": 1, "from": "White might", "to": "c1 and"}
+    across: Copy = {"page": 1, "from": "Soon White", "to": "c1 and"}
     # With the figurine known, the page's text has its letter and the copy ends with it.
-    lettered_across: Copy = {"page": 1, "from": "White might", "to": "Rc1 and"}
+    lettered_across: Copy = {"page": 1, "from": "Soon White", "to": "Rc1 and"}
     with pytest.raises(ValueError) as error:
         _passage(lone_picture, across)
     assert str(error.value) == (
@@ -725,7 +725,7 @@ def test_a_copy_across_a_page_that_ends_with_a_picture_is_refused(
         f"figurine that page 2 prints again there. {ADVICE}"
     )
     # A copy that ends on the page does not run over its end.
-    assert _copy(lone_picture, 1, "White might", "by 10").endswith(" by 10")
+    assert _copy(lone_picture, 1, "Soon White", "by 10").endswith(" by 10")
     # The build reports the refusal as a copy that cannot be made, and copies nothing.
     refused = _built(lone_picture, {"comment": [dict(lettered_across)]}, pieces={identifier: "R"})
     assert refused["ok"] is False and "copied" not in refused
@@ -737,14 +737,14 @@ def test_a_copy_across_a_page_that_ends_with_a_picture_is_refused(
     top = _lines(lone_picture, 2)[0].split(" c1 ")[0]
     parts: CopyingGameSpec = {
         "comment": [
-            {"page": 1, "from": "White might", "to": "by 10"},
-            {"page": 2, "from": f"{top} c1", "to": "manoeuvre."},
+            {"page": 1, "from": "Soon White", "to": "by 10"},
+            {"page": 2, "from": f"{top} c1", "to": "d2."},
         ]
     }
     result = _built(lone_picture, parts, pieces={identifier: "R"})
     assert result["ok"] is True, result["errors"]
     assert read_games(result["pgn"])[0].comment == (
-        "White might continue developing R by 10 Rc1 and only then consider the knight manoeuvre."
+        "Soon White may activate the R by 10 Rc1 and after that the knight can head for d2."
     )
 
 
@@ -756,7 +756,7 @@ def test_a_copy_across_a_page_that_ends_with_a_picture_is_refused(
         ("27 [picture 11: 0ebed3] d2[picture 12: 01fd11]", "[picture 12: 01fd11]"),
         ("33...[picture 9: b1a1cc] g8 34 [picture 10: f4c1b7]", "[picture 10: f4c1b7]"),
         ("by 10 [picture 1: 01fd11] c1 and", None),
-        ("of a little advantage in keeping both his bishops.", None),
+        ("of a slight edge in space on the queen's wing.", None),
     ],
     ids=["alone", "two-together", "after-words", "move-goes-on", "inside-the-line", "words"],
 )
@@ -907,13 +907,13 @@ def test_a_copy_of_paragraphs_may_not_begin_inside_a_move_whose_piece_is_a_pictu
     lone_picture: Path,
 ) -> None:
     (identifier,) = re.findall(r"\[picture \d+: ([0-9a-f]{6})\]", _lines(lone_picture, 2)[0])
-    copy: Copy = {"page": 1, "paragraph": 15, "from": "c1 and only"}
+    copy: Copy = {"page": 1, "paragraph": 15, "from": "c1 and after"}
     with _Pages(str(lone_picture), {identifier: "R"}) as pages:
         with pytest.raises(ValueError, match="begins inside the move 'Rc1'"):
             copy_passage(pages, copy)
-        copy = {"page": 1, "paragraph": 15, "from": "Rc1 and only"}
+        copy = {"page": 1, "paragraph": 15, "from": "Rc1 and after"}
         passage = copy_passage(pages, copy)[0]
-    assert passage == "Rc1 and only then consider the knight manoeuvre."
+    assert passage == "Rc1 and after that the knight can head for d2."
 
 
 def test_a_copy_of_paragraphs_may_not_end_inside_a_move_whose_piece_is_a_picture(
@@ -1044,14 +1044,14 @@ def test_a_paragraph_that_runs_on_past_a_page_ending_with_a_figurine_is_copied_i
     first: Copy = {"page": 1, "paragraph": 15, "to": "by 10"}
     second: Copy = {"page": 1, "paragraph": 15, "from": "Rc1 and"}
     assert _passage(lone_picture, first)[0].endswith(
-        "developing [picture 1: " + identifier + "] by 10"
+        "activate the [picture 1: " + identifier + "] by 10"
     )
     result = _built(
         lone_picture, {"comment": [dict(first), dict(second)]}, pieces={identifier: "R"}
     )
     assert result["ok"] is True, result["errors"]
     assert read_games(result["pgn"])[0].comment == (
-        "White might continue developing R by 10 Rc1 and only then consider the knight manoeuvre."
+        "Soon White may activate the R by 10 Rc1 and after that the knight can head for d2."
     )
 
 
@@ -1143,9 +1143,9 @@ def test_a_hyphen_after_a_word_joins_the_next_line_directly_if_that_begins_with_
 def test_a_copy_across_a_break_after_the_dash_of_a_move_keeps_the_books_spacing(
     tmp_path: Path,
 ) -> None:
-    lines = ["Check: 1 R - R 7, K\u00a0-", "\u00a0Kt\u00a01; 2\u00a0K - Kt 2."]
+    lines = ["Check: 1 R - Q 7, K\u00a0-", "\u00a0R\u00a01; 2\u00a0K - Kt 2."]
     book = write_text_epub(tmp_path / "dash.epub", "<p>" + "<br/>".join(lines) + "</p>")
-    assert _copy(book, 1, "Check:", "Kt 2.") == "Check: 1 R - R 7, K - Kt 1; 2 K - Kt 2."
+    assert _copy(book, 1, "Check:", "Kt 2.") == "Check: 1 R - Q 7, K - R 1; 2 K - Kt 2."
 
 
 def test_a_paragraph_copied_whole_to_the_end_of_a_page_that_ends_with_a_picture_is_refused(
@@ -1156,7 +1156,7 @@ def test_a_paragraph_copied_whole_to_the_end_of_a_page_that_ends_with_a_picture_
     def body(lines: int) -> str:
         prose = "".join(f"<p>Line {n} of the plain prose.</p>" for n in range(lines))
         after = "".join(f"<p>Next {n} text of the following page.</p>" for n in range(60))
-        words = "White might continue developing by 10."
+        words = "Soon White may continue by 10."
         return f"{prose}<p>{words}</p><p>{figurine} c1 and so.</p>{after}"
 
     book = foot(tmp_path, range(10, 20), body)
@@ -1174,7 +1174,7 @@ def test_a_paragraph_copied_whole_to_the_end_of_a_page_that_ends_with_a_picture_
             _passage(book, {"page": 1, "paragraph": paragraph})
         assert str(error.value) == refused
     # With to, on the words before the picture, or on the picture to keep it, it is copied.
-    words = "White might continue developing by 10."
+    words = "Soon White may continue by 10."
     assert _paragraphs(book, 1, number, to="by 10.") == words
     assert _paragraphs(book, 1, number, to=mark) == f"{words} {mark}"
     with _Pages(str(book), {identifier: "R"}) as pages:

@@ -130,8 +130,8 @@ def validate_moves(
     notation, optional: "descriptive" for a book that prints its moves in English descriptive
     notation, such as "P - K 4", "Kt x B ch" and "Castles". Give the moves as the book prints them,
     with their numbers, as a string or as a list, each item a move or a row of moves; pgnify reads
-    each as the one legal move it means. Two moves the layout runs together, as "10. P \u00d7 PP
-    \u00d7 P", are split where exactly one split gives moves by their form alone. When a move fits
+    each as the one legal move it means. Two moves the layout runs together, as "12. Kt \u00d7 BP
+    \u00d7 Kt", are split where exactly one split gives moves by their form alone. When a move fits
     several legal moves, pgnify tries the next move after each of those that agree with the printed
     marks; the next move is the move given after the one that fits several, which for a list
     item's last move is the first move of the next item. If the next move can be played after
