@@ -58,7 +58,7 @@ A diagram's position is what the diagram shows. A diagram that doc_images does n
 
 ## Headers
 
-Event, the book's title; Site, Round, White and Black as the book gives them, else "?"; Date as the book gives it, else "????.??.??"; Result, as the book gives it, else "*"; SetUp "1" and FEN for a game that does not start from the initial position; Annotator, the book's author, where the comments are theirs. Add any other tags the user asks for.
+Event, the book's title; Site, Round, White and Black as the book gives them, else "?"; Date as the book gives it, else "????.??.??"; Result, as the book gives it, a resignation counting as a loss for the side that resigns, else "*"; SetUp "1" and FEN for a game that does not start from the initial position; Annotator, the book's author, where the comments are theirs. Add any other tags the user asks for.
 
 ## Before you call it complete
 
