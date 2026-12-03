@@ -8,10 +8,12 @@ from support import (
     PRIMER,
     PRIMER_PAGES,
     SENTENCE,
+    TOUCHING_ROW,
     image_only,
     needs_tesseract,
     png,
     scanned_text,
+    write_chapters_epub,
     write_epub,
     write_text_epub,
 )
@@ -27,7 +29,7 @@ from pgnify.doc_tools import (
 )
 
 PICTURES = PRIMER / "OEBPS" / "images"
-RETI = {"level": 2, "title": "1.2 The Réti Manoeuvre", "page": 8}
+RETI = {"level": 2, "title": "1.2 The Réti Manoeuvre", "page": 8, "paragraph": 12}
 CHAPTER_1 = "Chapter 1 The Square of the Pawn"
 # PyMuPDF's layout of an EPUB page, in points.
 EPUB_PAGE = (400, 600)
@@ -37,6 +39,7 @@ def test_doc_info_gives_an_epubs_pages_contents_and_metadata(primer: Path) -> No
     info = doc_info(str(primer))
     assert info["page_count"] == PRIMER_PAGES
     assert RETI in info["toc"]
+    assert f"¶12 {RETI['title']}" in doc_text(str(primer), 8)["pages"][0]["text"]
     assert info["metadata"]["title"] == "The Pocket Endgame Primer"
     assert info["metadata"]["author"] == "Hester Quill"
 
@@ -49,6 +52,85 @@ def test_doc_info_gives_a_pdfs_pages_contents_and_metadata(two_pages: Path) -> N
         {"level": 1, "title": "Chapter 2 Endgame", "page": 2},
     ]
     assert info["metadata"]["title"] == "Two Pages"
+
+
+def _line_of(book: Path, number: int) -> str:
+    """The text of paragraph number on the first page of the book, without its number."""
+    lines = doc_text(str(book), 1)["pages"][0]["text"].splitlines()
+    return next(line.split(" ", 1)[1] for line in lines if line.startswith(f"¶{number} "))
+
+
+def test_doc_info_gives_the_paragraph_where_an_epubs_entry_starts_partway_down_a_page(
+    tmp_path: Path,
+) -> None:
+    body = (
+        "<h1>Chapter One</h1><p>The first game ends here.</p><p>Its last note.</p>"
+        '<h1 id="two">Chapter Two</h1><p>The second chapter begins.</p>'
+    )
+    book = write_chapters_epub(
+        tmp_path / "shared.epub",
+        {"text.xhtml": body},
+        [("One", "text.xhtml"), ("Two", "text.xhtml#two")],
+    )
+    toc = doc_info(str(book))["toc"]
+    assert [(entry["page"], entry["paragraph"]) for entry in toc] == [(1, 1), (1, 4)]
+    assert _line_of(book, toc[1]["paragraph"]) == "Chapter Two"
+
+
+def test_doc_info_gives_the_first_paragraph_of_a_file_an_entry_names_without_an_id(
+    tmp_path: Path,
+) -> None:
+    chapters = {"one.xhtml": "<h1>One</h1><p>Text.</p>", "two.xhtml": "<h1>Two</h1><p>Text.</p>"}
+    book = write_chapters_epub(
+        tmp_path / "files.epub", chapters, [("One", "one.xhtml"), ("Two", "two.xhtml")]
+    )
+    toc = doc_info(str(book))["toc"]
+    assert [(entry["page"], entry["paragraph"]) for entry in toc] == [(1, 1), (2, 1)]
+
+
+def test_doc_info_gives_the_next_paragraph_for_an_id_on_an_element_without_text(
+    tmp_path: Path,
+) -> None:
+    body = (
+        '<p>Before.</p><p><span id="mark"></span></p><div><a id="anchor"/></div>'
+        "<h2>Part Two</h2><p>After.</p>"
+    )
+    book = write_chapters_epub(
+        tmp_path / "inline.epub",
+        {"text.xhtml": body},
+        [("Mark", "text.xhtml#mark"), ("Anchor", "text.xhtml#anchor")],
+    )
+    toc = doc_info(str(book))["toc"]
+    assert [entry["paragraph"] for entry in toc] == [2, 2]
+    assert _line_of(book, 2) == "Part Two"
+
+
+def test_doc_info_gives_the_paragraph_of_a_cell_the_layout_sets_on_a_line_with_another(
+    tmp_path: Path,
+) -> None:
+    second = TOUCHING_ROW.replace('<td style="width:40%">', '<td id="second" style="width:40%">')
+    book = write_chapters_epub(
+        tmp_path / "cells.epub",
+        {"text.xhtml": f"<p>Before.</p>{second}"},
+        [("Second", "text.xhtml#second")],
+    )
+    [entry] = doc_info(str(book))["toc"]
+    assert entry["paragraph"] == 3
+    assert _line_of(book, 3).replace("\xa0", " ") == "Kt - B 5"
+
+
+def test_doc_info_leaves_out_the_paragraph_of_an_entry_whose_place_is_not_found(
+    tmp_path: Path,
+) -> None:
+    body = '<h1>One</h1><p>Some <b id="inside">words</b> of the text.</p><p>Next.</p>'
+    book = write_chapters_epub(
+        tmp_path / "lost.epub",
+        {"text.xhtml": body},
+        [("Unknown", "text.xhtml#nowhere"), ("Inside", "text.xhtml#inside"), ("One", "text.xhtml")],
+    )
+    toc = doc_info(str(book))["toc"]
+    assert ["paragraph" in entry for entry in toc] == [False, False, True]
+    assert [entry["page"] for entry in toc] == [1, 1, 1]
 
 
 def test_doc_text_gives_an_epub_page_with_the_contents_entries_it_falls_under(primer: Path) -> None:

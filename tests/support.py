@@ -4,7 +4,7 @@ import asyncio
 import re
 import shutil
 import zipfile
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -126,6 +126,49 @@ def write_text_epub(destination: Path, body: str) -> Path:
             f"<body>{body}</body></html>"
         ),
         "OEBPS/board.png": png(160, 160, 200),
+    }
+    return write_epub(destination, files)
+
+
+def write_chapters_epub(
+    destination: Path, chapters: Mapping[str, str], contents: Sequence[tuple[str, str]]
+) -> Path:
+    """An EPUB of one XHTML file for each name of chapters, in order, with the body it gives. Its
+    contents have an entry for each title and link of contents, a link being a file of chapters
+    and perhaps "#" and an id in it."""
+    points = "".join(
+        f'<navPoint id="n{number}" playOrder="{number}"><navLabel><text>{title}</text></navLabel>'
+        f'<content src="{link}"/></navPoint>'
+        for number, (title, link) in enumerate(contents, start=1)
+    )
+    files = {
+        "META-INF/container.xml": (PRIMER / "META-INF" / "container.xml").read_bytes(),
+        "OEBPS/content.opf": (
+            '<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="2.0" '
+            'unique-identifier="id"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
+            '<dc:title>Chapters</dc:title><dc:identifier id="id">pgnify-test</dc:identifier>'
+            "<dc:language>en</dc:language></metadata><manifest>"
+            '<item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>'
+            + "".join(
+                f'<item id="c{number}" href="{name}" media-type="application/xhtml+xml"/>'
+                for number, name in enumerate(chapters)
+            )
+            + '</manifest><spine toc="ncx">'
+            + "".join(f'<itemref idref="c{number}"/>' for number in range(len(chapters)))
+            + "</spine></package>"
+        ),
+        "OEBPS/toc.ncx": (
+            '<?xml version="1.0"?><ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" '
+            'version="2005-1"><head></head><docTitle><text>Chapters</text></docTitle>'
+            f"<navMap>{points}</navMap></ncx>"
+        ),
+        **{
+            f"OEBPS/{name}": (
+                '<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"><head></head>'
+                f"<body>{body}</body></html>"
+            )
+            for name, body in chapters.items()
+        },
     }
     return write_epub(destination, files)
 

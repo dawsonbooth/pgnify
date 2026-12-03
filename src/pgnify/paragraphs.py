@@ -78,6 +78,14 @@ class Numbers(NamedTuple):
     cuts: dict[int, tuple[int, ...]]
 
 
+class Layout(NamedTuple):
+    """An EPUB's pages, as paragraph_numbers gives them, and the page and paragraph number of
+    each of _markup's anchors."""
+
+    pages: dict[int, Numbers]
+    anchors: dict[str, tuple[int, int]]
+
+
 def page_cuts(path: str) -> dict[int, dict[int, tuple[int, ...]]]:
     """For each page of the EPUB at path, counting from 1, Numbers.cuts, for page_text; empty for
     a PDF, and if the markup cannot be read."""
@@ -89,18 +97,29 @@ def page_cuts(path: str) -> dict[int, dict[int, tuple[int, ...]]]:
 def paragraph_numbers(path: str) -> dict[int, Numbers]:
     """For each page of the EPUB at path, counting from 1, the numbers of its paragraphs, as
     Numbers gives them; empty if the markup cannot be read."""
+    return _layout(path).pages
+
+
+def paragraph_at(path: str, link: str, page: int) -> int | None:
+    """The number of the paragraph on page that link names: a file of the EPUB, or a file, "#" and
+    an id. None if it names none there."""
+    found = _layout(path).anchors.get(unquote(link))
+    return found[1] if found and found[0] == page else None
+
+
+def _layout(path: str) -> Layout:
     file = Path(path).resolve()
     stat = file.stat()
     return _numbers(str(file), stat.st_mtime_ns, stat.st_size)
 
 
 @functools.lru_cache(maxsize=4)
-def _numbers(path: str, _mtime: int, _size: int) -> dict[int, Numbers]:
-    """paragraph_numbers, kept for the file as it was when last changed."""
+def _numbers(path: str, _mtime: int, _size: int) -> Layout:
+    """paragraph_numbers and the anchors, kept for the file as it was when last changed."""
     try:
-        text, starts, led, pictures, seen = _markup(path)
+        text, starts, led, pictures, seen, anchors = _markup(path)
     except (KeyError, zipfile.BadZipFile):
-        return {}
+        return Layout({}, {})
     found: dict[int, Numbers] = {}
     position = 0
     # Where each block that begins with a picture stands, with the picture's id.
@@ -108,10 +127,13 @@ def _numbers(path: str, _mtime: int, _size: int) -> dict[int, Numbers]:
     for at, identifier in pictures:
         standing[at].append(identifier)
     ordered = sorted(starts)
+    placed: dict[int, tuple[int, int]] = {}
     current: Continued | None = None
     with pymupdf.open(path) as doc:
         for page in doc:
             begun: set[int] = set()
+            # For each line of text that begins a block, where the block begins in the spine's text.
+            begins: dict[int, int] = {}
             lines = _lines(page_text(page))
             # The lines of the layout that are cut, by their index before any cut, and how many
             # lines the cuts so far have made.
@@ -129,15 +151,20 @@ def _numbers(path: str, _mtime: int, _size: int) -> dict[int, Numbers]:
                     continue
                 parts = [line]
                 if (at := _find(text, line, position)) is not None:
-                    if cuts := _cuts(line, at, ordered, led):
+                    inside = _inside(ordered, at)
+                    if cuts := _cuts(line, at, inside, led):
                         parts = cut_text(line, cuts)
                         lines[index : index + 1] = parts
                         cut[index - added] = tuple(cuts)
                         added += len(parts) - 1
                         # Each part after the first begins where a block does.
                         begun.update(range(index + 1, index + len(parts)))
+                        begins.update(
+                            zip(range(index + 1, index + len(parts)), inside, strict=True)
+                        )
                     if at[0] in starts:
                         begun.add(index)
+                        begins[index] = at[0]
                     position = at[1]
                 index += len(parts)
             first = next(
@@ -146,20 +173,23 @@ def _numbers(path: str, _mtime: int, _size: int) -> dict[int, Numbers]:
             continues = current if first is not None and first not in begun else None
             if begun:
                 current = Continued(len(begun), page.number + 1)
-            found[page.number + 1] = Numbers(
-                {index: number for number, index in enumerate(sorted(begun), start=1)},
-                first,
-                continues,
-                cut,
-            )
-    return found
+            numbered = {index: number for number, index in enumerate(sorted(begun), start=1)}
+            found[page.number + 1] = Numbers(numbered, first, continues, cut)
+            for index, start in begins.items():
+                placed[start] = (page.number + 1, numbered[index])
+    return Layout(found, {name: placed[at] for name, at in anchors.items() if at in placed})
 
 
-def _cuts(line: str, at: tuple[int, int], ordered: list[int], led: set[int]) -> list[int]:
-    """The offsets in the line, found in the spine's text from at[0] to at[1], where a block begins
-    inside it. ordered has where the blocks begin, in order. A block that a picture leads begins
-    at the picture's mark, if that stands just before its text, white space aside."""
-    inside = ordered[bisect.bisect_right(ordered, at[0]) : bisect.bisect_left(ordered, at[1])]
+def _inside(ordered: list[int], at: tuple[int, int]) -> list[int]:
+    """Where in the spine's text blocks begin inside a line found from at[0] to at[1], not at its
+    start. ordered has where the blocks begin, in order."""
+    return ordered[bisect.bisect_right(ordered, at[0]) : bisect.bisect_left(ordered, at[1])]
+
+
+def _cuts(line: str, at: tuple[int, int], inside: list[int], led: set[int]) -> list[int]:
+    """The offset in the line, found in the spine's text from at[0] to at[1], of each place in
+    inside where a block begins. A block that a picture leads begins at the picture's mark, if
+    that stands just before its text, white space aside."""
     if not inside:
         return []
     marked = {i for found in MARK.finditer(line) for i in range(found.start(), found.end())}
@@ -229,14 +259,16 @@ class Markup(NamedTuple):
     led: set[int]
     pictures: list[tuple[int, str | None]]
     seen: set[str]
+    anchors: dict[str, int]
 
 
 def _markup(path: str) -> Markup:
     """The spine's text, without white space; where in it each block's text begins; which of those
     blocks a picture leads, standing before its text in the block; in order, where each block that
     begins with a picture stands, which is where the text after it begins, with the picture's id
-    as page_text gives it, when the picture is in the book; and the ids of all the pictures of the
-    markup."""
+    as page_text gives it, when the picture is in the book; the ids of all the pictures of the
+    markup; and where each spine file's first block and each id's block begin, as "file" and
+    "file#id"."""
     with zipfile.ZipFile(path) as book:
         container = book.read("META-INF/container.xml").decode("utf-8", errors="replace")
         if (package := re.search(r'full-path="([^"]+)"', container)) is None:
@@ -252,6 +284,7 @@ def _markup(path: str) -> Markup:
         led: set[int] = set()
         pictures: list[tuple[int, str | None]] = []
         seen: set[str] = set()
+        anchors: dict[str, int] = {}
         size = 0
         for idref in re.findall(r'<itemref\b[^>]*\bidref="([^"]+)"', opf):
             if idref not in items:
@@ -264,9 +297,12 @@ def _markup(path: str) -> Markup:
             led |= {size + start for start in blocks.led}
             pictures += [(size + at, identifier) for at, identifier in blocks.pictures]
             seen |= blocks.seen
+            if blocks.starts:
+                anchors[name] = size + min(blocks.starts)
+            anchors |= {f"{name}#{ident}": size + at for ident, at in blocks.ids.items()}
             text += blocks.text
             size += blocks.size
-    return Markup("".join(text), starts, led, pictures, seen)
+    return Markup("".join(text), starts, led, pictures, seen, anchors)
 
 
 def _identifier(book: zipfile.ZipFile, folder: str, source: str) -> str | None:
@@ -283,7 +319,8 @@ class _Blocks(HTMLParser):
     """An XHTML document's text, without white space, the offsets where a block's text begins, the
     offsets among them where a picture stands before the block's text, and the offsets where a
     block that begins with a picture stands: one that a line break, the block's end or another
-    picture follows before any text."""
+    picture follows before any text. ids gives, for each element's id, where its block begins, or
+    the next block if the element holds no text; an id inside a block's text has none."""
 
     def __init__(self, identify: Callable[[str], str | None]) -> None:
         super().__init__(convert_charrefs=True)
@@ -294,6 +331,9 @@ class _Blocks(HTMLParser):
         self.led: set[int] = set()
         self.pictures: list[tuple[int, str | None]] = []
         self.seen: set[str] = set()
+        self.ids: dict[str, int] = {}
+        # The ids met since the last text, which name the block that begins with the next.
+        self.waiting: list[str] = []
         # Whether a block has opened or closed since the last text.
         self.opened = True
         self.hidden = 0
@@ -316,6 +356,8 @@ class _Blocks(HTMLParser):
             self._picture(attrs)
         elif tag == "br":
             self._begin_block()
+        if not self.hidden and (ident := dict(attrs).get("id")):
+            self.waiting.append(ident)
 
     def handle_endtag(self, tag: str) -> None:
         if tag in HIDDEN:
@@ -329,11 +371,14 @@ class _Blocks(HTMLParser):
             return
         if self.opened:
             self.starts.add(self.size)
+            for ident in self.waiting:
+                self.ids.setdefault(ident, self.size)
             self.opened = False
             if self.pending is not None:
                 self.led.add(self.size)
         # A picture before text is part of the block's text.
         self.pending = None
+        self.waiting.clear()
         self.text.append(chars)
         self.size += len(chars)
 

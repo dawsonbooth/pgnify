@@ -63,17 +63,37 @@ def doc_info(path: str) -> dict[str, Any]:
     1; an EPUB's pages are those of PyMuPDF's layout, not the book's printed numbers.
 
     Returns page_count; toc, each entry with its level (1 for the top), title and the page it
-    starts on; and metadata, such as format, title and author, where the file gives them.
+    starts on; and metadata, such as format, title and author, where the file gives them. In an
+    EPUB, an entry may also give paragraph: the number doc_text gives the paragraph it starts at
+    on its page; the text above it on the page belongs to what comes before. An entry without
+    paragraph may start anywhere on its page.
     """
     with pymupdf.open(path) as doc:
+        entries = [
+            {"level": level, "title": title, "page": page} for level, title, page in doc.get_toc()
+        ]
+        # PyMuPDF crashes walking the outline of an EPUB without contents.
+        if entries and Path(path).suffix.lower() == ".epub":
+            from pgnify.paragraphs import paragraph_at
+
+            for entry, link in zip(entries, _links(doc.outline), strict=True):
+                if link and (paragraph := paragraph_at(path, link, entry["page"])):
+                    entry["paragraph"] = paragraph
         return {
             "page_count": doc.page_count,
-            "toc": [
-                {"level": level, "title": title, "page": page}
-                for level, title, page in doc.get_toc()
-            ],
+            "toc": entries,
             "metadata": {key: value for key, value in doc.metadata.items() if value},
         }
+
+
+def _links(item: pymupdf.Outline | None) -> list[str | None]:
+    """The link of each entry of the outline from item on, in the order get_toc lists them."""
+    links: list[str | None] = []
+    while item:
+        links.append(item.uri)
+        links += _links(item.down)
+        item = item.next
+    return links
 
 
 def doc_text(

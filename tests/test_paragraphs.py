@@ -11,7 +11,7 @@ from support import SPACED_ROW, TOUCHING_ROW, foot, touching_row, write_text_epu
 
 from pgnify import doc_tools, paragraphs
 from pgnify.doc_tools import doc_info, doc_search, doc_text, lines_of, merged_lines
-from pgnify.paragraphs import Continued, page_cuts, paragraph_numbers
+from pgnify.paragraphs import Continued, page_cuts, paragraph_at, paragraph_numbers
 from pgnify.prose import book_prose
 
 # The id doc_text gives the test book's one picture.
@@ -126,6 +126,15 @@ def test_a_pdf_and_an_epub_whose_markup_cannot_be_read_have_no_numbers(
     assert paragraph_numbers(str(book)) == {}
     assert page_cuts(str(book)) == {}
     assert _text(book, 1) == "Some words here.\n"
+
+
+def test_the_paragraph_of_an_entry_is_given_only_on_the_page_where_it_begins(
+    tmp_path: Path,
+) -> None:
+    body = '<h1>One</h1><p>Text.</p><h1 id="two">Two</h1><p>More text.</p>'
+    book = write_text_epub(tmp_path / "pages.epub", body)
+    assert paragraph_at(str(book), "OEBPS/text.xhtml#two", 1) == 3
+    assert paragraph_at(str(book), "OEBPS/text.xhtml#two", 2) is None
 
 
 def test_the_lines_doc_text_numbers_are_the_lines_that_begin_a_block(primer: Path) -> None:
