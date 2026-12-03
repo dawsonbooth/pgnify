@@ -156,12 +156,97 @@ def test_a_copy_matches_straight_and_curved_quotes_alike_and_copies_the_books(
     )
 
 
+def test_a_copy_takes_the_punctuation_attached_to_its_first_and_last_words(tmp_path: Path) -> None:
+    book = write_text_epub(
+        tmp_path / "signs.epub",
+        "<p>Then the Rook, at last, comes home. The rule is: \u201cNot yet,\u201d said "
+        "(the coach) calmly.</p>",
+    )
+    # from without its word's comma: the copy still begins at the word; to without its period:
+    # the copy keeps it.
+    assert _copy(book, 1, "Then the Rook", "comes home") == "Then the Rook, at last, comes home."
+    assert _copy(book, 1, "Rook", "home") == "Rook, at last, comes home."
+    # An opening quote and a bracket are copied with the word they stand before, a closing quote
+    # and a comma with the word they follow.
+    assert _copy(book, 1, "Not yet", "coach") == "\u201cNot yet,\u201d said (the coach)"
+    assert _copy(book, 1, "Not", "said") == "\u201cNot yet,\u201d said"
+    # A word given with its signs is found with them.
+    assert _copy(book, 1, "Rook,", "home.") == "Rook, at last, comes home."
+    assert _copy(book, 1, "\u201cNot", "yet,\u201d") == "\u201cNot yet,\u201d"
+    assert _copy(book, 1, '"Not', 'yet,"') == "\u201cNot yet,\u201d"
+
+
+def test_a_copy_of_paragraphs_takes_the_punctuation_attached_to_its_trimmed_ends(
+    tmp_path: Path,
+) -> None:
+    book = write_text_epub(
+        tmp_path / "paragraphs.epub",
+        "<p>Start here (and then, in time) go on.</p>"
+        "<p>Next comes a rule, \u201cnever hurry.\u201d</p>",
+    )
+    assert _passage(book, {"page": 1, "paragraph": 1, "from": "and then"}).text == (
+        "(and then, in time) go on."
+    )
+    assert _passage(book, {"page": 1, "paragraph": [1, 2], "to": "never hurry"}).text == (
+        "Start here (and then, in time) go on.\nNext comes a rule, \u201cnever hurry.\u201d"
+    )
+
+
+@pytest.mark.parametrize(
+    ("words", "which"),
+    [
+        ("Paw", "from"),  # a prefix of a longer word
+        ("known", "from"),  # inside a hyphenated word
+        ("Pawn", "from"),  # before a hyphen and the rest of a word
+        ("Knight", "from"),  # before a curved apostrophe-s
+        ("well", "to"),  # at the start of a hyphenated word
+        ("Knight", "to"),  # before a straight apostrophe-s
+    ],
+)
+def test_a_copy_refuses_the_part_of_a_word_whatever_signs_follow_it(
+    tmp_path: Path, words: str, which: str
+) -> None:
+    book = write_text_epub(
+        tmp_path / "parts.epub",
+        "<p>A well-known Pawn-storm: the Knight\u2019s march, the Knight's post.</p>",
+    )
+    copy = cast(Copy, {"page": 1, "from": "A", "to": "post.", which: words})
+    with pytest.raises(ValueError, match="as whole words"):
+        _passage(book, copy)
+
+
+def test_a_word_that_also_stands_with_signs_beside_it_is_refused_as_several(tmp_path: Path) -> None:
+    book = write_text_epub(
+        tmp_path / "twice.epub",
+        "<p>The Pawn, here, and the Pawn there. \u201cPawn\u201d is a word.</p>",
+    )
+    with pytest.raises(ValueError, match="holds 'Pawn' 3 times, where the copy begins"):
+        _passage(book, {"page": 1, "from": "Pawn", "to": "word."})
+    assert _copy(book, 1, "Pawn there", "word.") == "Pawn there. \u201cPawn\u201d is a word."
+
+
+def test_a_copy_whose_last_word_ends_in_a_hyphen_finds_its_first_word_where_it_stands(
+    tmp_path: Path,
+) -> None:
+    # The hyphen at the end of the last word is no line break before the first.
+    book = write_text_epub(
+        tmp_path / "hyphen.epub", "<p>Black \u2026 R - here, and nothing else.</p>"
+    )
+    assert _copy(book, 1, "R -", "here,") == "R - here,"
+
+
+def test_a_place_is_counted_once_however_often_the_words_stand_in_it(tmp_path: Path) -> None:
+    book = write_text_epub(tmp_path / "dots.epub", "<p>He said .... then left.</p>")
+    assert _copy(book, 1, "...", "left.") == ".... then left."
+    assert copies._find("He said .... then left.", "...", "begins", {}) == [(8, 12)]
+
+
 @pytest.mark.parametrize(
     ("copy", "says"),
     [
         ({"page": 9, "from": "Kxc7", "to": "Kxh2"}, "page 9 does not hold 'Kxc7'"),
         ({"page": 9, "from": "the", "to": "drawn."}, "page 9 holds 'the' 9 times"),
-        ({"page": 9, "from": "Kb7", "to": "queen"}, "pages 9 and 10 hold no 'queen'"),
+        ({"page": 9, "from": "Kb7", "to": "bishop"}, "pages 9 and 10 hold no 'bishop'"),
         # The words it ends with come before those it begins with.
         ({"page": 9, "from": "both sides", "to": "Kb7"}, "hold no 'Kb7'"),
         ({"page": 14, "from": "Index", "to": "queen."}, "page 14 holds no 'queen.'"),
@@ -337,7 +422,7 @@ def test_a_fix_is_applied_and_reported_with_its_path(primer: Path) -> None:
     [
         ({"page": 9, "from": "Kxc7", "to": "Kxh2"}, "does not hold 'Kxc7'"),
         ({"page": 9, "from": "the", "to": "drawn."}, "holds 'the' 9 times"),
-        ({"page": 9, "from": "If Black", "to": "queen"}, "hold no 'queen'"),
+        ({"page": 9, "from": "If Black", "to": "bishop"}, "hold no 'bishop'"),
         ({"page": 9, "from": "If Black", "to": "4.c7", "fix": [["Kxx", "Kb7"]]}, "fix 'Kxx'"),
         ({"page": 9, "from": "If Black", "to": "4.c7", "fix": [["h", "x"]]}, "fix 'h' occurs"),
     ],

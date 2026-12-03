@@ -1239,19 +1239,37 @@ def _word(word: str, known: dict[str, str], finding: bool) -> str:
 
 
 def _find(text: str, words: str, where: str, known: dict[str, str]) -> list[tuple[int, int]]:
-    """Where the words stand in the text, whole, each as its start and end, overlapping ones
-    included, or ValueError when there are no words. Between words, white space may be of any
-    amount, and none after a hyphen, where a line broke; a quote may be of either kind of its
-    sort, straight or curved."""
+    """Where the words stand in the text, or ValueError when there are no words. Each place is a
+    start and an end, widened to the whole of the text's first and last word at it: from where the
+    word the words begin with starts to where the word they end with stops, with the signs
+    attached to them. Overlapping places are included, each once. Between words, white space may
+    be of any amount, and none after a hyphen, where a line broke; a quote may be of either kind
+    of its sort, straight or curved. The words stand where no letter or digit comes between them
+    and the white space around those two words: "Pawn" stands in "Pawn," and in "\u201cPawn", not
+    in "Pawns" or "well-Pawn". They never begin or end inside a picture's mark, whose numbers are
+    doc_text's."""
     parts = words.replace(SOFT_HYPHEN, "").split()
     if not parts:
         raise ValueError(f"no words given for where the copy {where}")
     pattern = "".join(
-        (r"\s*" if parts[index - 1].endswith("-") else r"\s+" if index else "")
+        (r"\s*" if index and parts[index - 1].endswith("-") else r"\s+" if index else "")
         + _word(part, known, finding=True)
         for index, part in enumerate(parts)
     )
-    return [match.span(1) for match in re.finditer(rf"(?<!\S)(?=({pattern})(?!\S))", text)]
+    marks = [mark.span() for mark in doc_tools.MARK.finditer(text)]
+    found = []
+    for match in re.finditer(rf"(?=({pattern}))", text):
+        first, last = match.span(1)
+        if any(start < at < stop for start, stop in marks for at in (first, last)):
+            continue
+        begin, end = first, last
+        while begin and not text[begin - 1].isspace():
+            begin -= 1
+        while end < len(text) and not text[end].isspace():
+            end += 1
+        if not any(char.isalnum() for char in text[begin:first] + text[last:end]):
+            found.append((begin, end))
+    return list(dict.fromkeys(found))
 
 
 def _fixed(
