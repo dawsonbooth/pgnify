@@ -74,8 +74,8 @@ FENCED_WRITE_PGN = _WRITE_PGN.format(
     asks="",
     what="""where to save the PGN file in the output folder: a file name, or folders and a
 file name, separated by /, such as Silman/Part Four. Missing folders are made. Each name has
-letters, digits, spaces and . _ - ( ) ', starting with a letter or digit. If left out, the file
-takes the book's name, at the top of the folder.""",
+letters, digits, spaces, commas and . _ - ( ) ', starting with a letter or digit. If left out, the
+file takes the book's name, at the top of the folder.""",
     path=" in the output folder",
 )
 ASKED_WRITE_PGN = _WRITE_PGN.format(
@@ -86,8 +86,8 @@ from this book is replaced.""",
     what="""the PGN file's full path, absolute or starting with ~, such as
 ~/Chess/Silman/Part Four.pgn; .pgn is added if left out. The person is asked to allow its folder
 the first time, and pgnify makes the folder if it is missing. The file name has letters,
-digits, spaces and . _ - ( ) ', starting with a letter or digit; folder names may hold any
-character except control and formatting characters.""",
+digits, spaces, commas and . _ - ( ) ', starting with a letter or digit; folder names may hold
+any character except control and formatting characters.""",
     path="",
 )
 

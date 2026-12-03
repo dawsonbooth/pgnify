@@ -190,6 +190,13 @@ def test_an_output_in_new_folders_is_planned_without_making_them(
     assert _only_pgnify(outputs)
 
 
+def test_an_output_name_may_have_commas(outputs: Outputs, book: Book) -> None:
+    name = "Book pp 5-10, 30-32.pgn"
+    assert outputs.target(name, book, replace=False) == outputs.folder / name
+    path = outputs.target(f"Part, one/{name}", book, replace=False)
+    assert path == outputs.folder / "Part, one" / name
+
+
 def test_an_output_given_no_name_stays_at_the_top_of_the_folder(
     outputs: Outputs, book: Book
 ) -> None:
@@ -395,6 +402,15 @@ def test_an_output_given_no_name_is_named_after_the_book_with_unsafe_characters_
     )
     book = BooksLocation(books_folder).get("openings/Tactics: Forks?.EPUB")
     assert outputs.target(None, book, replace=False).name == "Tactics- Forks.pgn"
+
+
+def test_an_output_given_no_name_keeps_the_commas_of_the_books_name_but_not_at_its_ends(
+    books_folder: Path, outputs: Outputs
+) -> None:
+    for name, file in (("Smith, Book 1.epub", "Smith, Book 1.pgn"), (", Book,.epub", "Book.pgn")):
+        shutil.copyfile(books_folder / "primer.epub", books_folder / name)
+        book = BooksLocation(books_folder).get(name)
+        assert outputs.target(None, book, replace=False).name == file
 
 
 def test_an_output_that_is_a_link_is_never_written_through(

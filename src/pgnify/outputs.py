@@ -41,10 +41,10 @@ from typing import Any
 from pgnify.books import Book
 from pgnify.permission import Allowances, folded, full_path, shown, shown_with_real
 
-# A name the model may give a folder or a PGN file: letters, digits, spaces and . _ - ( ) ',
+# A name the model may give a folder or a PGN file: letters, digits, spaces, commas and . _ - ( ) ',
 # starting with a letter or digit, at most 96 characters, with the ".pgn" that target() adds to
 # a file's unless it is there.
-_NAME = re.compile(r"[^\W_][\w .()'-]{0,95}")
+_NAME = re.compile(r"[^\W_][\w .,()'-]{0,95}")
 # The longest path of a PGN file in the output folder, in characters.
 _PATH_LENGTH = 255
 # A book's name cut to this length, as its PGN file's default name, leaves room for ".pgn".
@@ -281,9 +281,9 @@ class Outputs:
         if len(name) > _PATH_LENGTH or not all(_NAME.fullmatch(part) for part in parts):
             raise ValueError(
                 f"{name!r} is not a plain file name or a path of folders and a file name: each "
-                "part separated by /, of letters, digits, spaces and . _ - ( ) ', starting with "
-                f"a letter or digit, at most 96 characters, and at most {_PATH_LENGTH} "
-                "characters in all"
+                "part separated by /, of letters, digits, spaces, commas and . _ - ( ) ', "
+                "starting with a letter or digit, at most 96 characters, and at most "
+                f"{_PATH_LENGTH} characters in all"
             )
         # A folder or file already there under a name in another case keeps its name, and a
         # folder on the way must be a real one. Where one is missing, the rest are new.
@@ -314,8 +314,8 @@ class Outputs:
         name = (name[:-4] if name.lower().endswith(".pgn") else name) + ".pgn"
         if not _NAME.fullmatch(name):
             raise ValueError(
-                f"{name!r} is not a plain file name: letters, digits, spaces and . _ - ( ) ', "
-                "starting with a letter or digit, at most 96 characters"
+                f"{name!r} is not a plain file name: letters, digits, spaces, commas and "
+                ". _ - ( ) ', starting with a letter or digit, at most 96 characters"
             )
         try:
             folder = path.parent.resolve()
@@ -531,7 +531,7 @@ def _notes_text(notes: Path) -> str:
 
 def _default_name(stem: str) -> str:
     """A book's stem as a PGN file name, other characters replaced by dashes."""
-    plain = re.sub(r"[^\w .()'-]+", "-", stem).strip(" ._-'()")
+    plain = re.sub(r"[^\w .,()'-]+", "-", stem).strip(" ._-,'()")
     return plain[:_DEFAULT_LENGTH] or "book"
 
 

@@ -882,6 +882,16 @@ def test_a_file_pgnify_wrote_is_known_by_its_identity_not_its_folded_path(
     assert theirs.read_text() != "somebody else's"
 
 
+def test_a_full_path_may_have_a_comma_in_its_file_name(
+    library: Path, state: Path, home: Path
+) -> None:
+    outputs = Outputs(None, state)
+    outputs.allowances.allowed.add(home)
+    book = Book("primer.epub", library / "primer.epub")
+    file = home / "Book pp 5-10, 30-32.pgn"
+    assert outputs.target(str(file), book, replace=False) == file
+
+
 def test_a_file_someone_else_put_where_pgnify_wrote_is_not_pgnifys(
     library: Path, state: Path, home: Path
 ) -> None:
