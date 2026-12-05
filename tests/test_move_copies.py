@@ -511,6 +511,164 @@ def test_a_diagram_between_two_paragraphs_of_moves_is_no_move_and_the_copy_stops
     assert "pictures" not in result
 
 
+def test_split_copied_moves_splits_captures_printed_with_the_multiplication_sign() -> None:
+    assert split_copied_moves("1.e4 d5 2.e\u00d7d5 Q\u00d7d5 3.Nc3 Q\u00d7g2+!", None) == [
+        "1. e4",
+        "d5",
+        "2. e\u00d7d5",
+        "Q\u00d7d5",
+        "3. Nc3",
+        "Q\u00d7g2+!",
+    ]
+    with pytest.raises(ValueError, match="'Nc3d\u00d7e4' is two moves run together"):
+        split_copied_moves("1.e4 d5 2.Nc3d\u00d7e4", None)
+
+
+def test_a_copy_that_prints_its_captures_with_the_multiplication_sign_builds_the_game(
+    tmp_path: Path,
+) -> None:
+    book = _book(tmp_path, "1.e4 d5 2.e\u00d7d5 Q\u00d7d5 3.Nc3 Q\u00d7g2")
+    result = _built(book, {"moves": [_copied({"paragraph": 1})]})
+    assert result["ok"], result["errors"]
+    assert _moves(result) == "1. e4 d5 2. exd5 Qxd5 3. Nc3 Qxg2 *"
+
+
+def test_a_picture_is_joined_to_the_capture_sign_whichever_it_is() -> None:
+    for sign in ("x", "\u00d7"):
+        assert split_copied_moves(f"4.[picture 1: aaaaaa] {sign}d5", None) == [
+            f"4. [aaaaaa]{sign}d5"
+        ]
+
+
+@pytest.mark.parametrize(
+    ("printed", "moves"),
+    [
+        ("(1.Nd1? Rxd1)", ["1. Nd1?", "Rxd1"]),
+        ("(1\u2026Qc3? Qd8#)", ["1\u2026 Qc3?", "Qd8#"]),
+        ("(3.Ke3?! Re2+)", ["3. Ke3?!", "Re2+"]),
+        ("(1.Nd1", ["1. Nd1"]),
+        ("1.e4 e5 2.Qh5.", ["1. e4", "e5", "2. Qh5"]),
+        ("1.e4 e5 2.Qh5,", ["1. e4", "e5", "2. Qh5"]),
+        ("1.e4 e5 2.Qh5;", ["1. e4", "e5", "2. Qh5"]),
+        ("1.e4 e5 2.Qh5?).", ["1. e4", "e5", "2. Qh5?"]),
+        ("(1.e4 e5 2.Qh5),", ["1. e4", "e5", "2. Qh5"]),
+        ("(1. e4 e5)", ["1. e4", "e5"]),
+        ("(12. \u2026 Bb6)", ["12. \u2026 Bb6"]),
+        ("(12. ...Bb6)", ["12. ... Bb6"]),
+        ("(12 ... Bb6)", ["12 ... Bb6"]),
+        ("(12...Bb6)", ["12... Bb6"]),
+        ("1.e4 e5 2.Nf3 !)", ["1. e4", "e5", "2. Nf3!"]),
+        ("1.e4 e5 2.Nf3 ?!.", ["1. e4", "e5", "2. Nf3?!"]),
+    ],
+)
+def test_a_copy_of_san_may_begin_with_an_opening_bracket_and_end_with_a_closing_one_and_a_stop(
+    printed: str, moves: list[str]
+) -> None:
+    assert split_copied_moves(printed, None) == moves
+
+
+@pytest.mark.parametrize(
+    "printed",
+    [
+        "1.e4 (e5 2.Nf3)",
+        "1.e4 e5) 2.Nf3",
+        "1.e4 e5. 2.Nf3",
+        "1.e4, e5",
+        "1.e4 e5 2.Nf3)(",
+        "1.e4 e5 2.Nf3).)",
+        "1.e4 e5 2.Nf3)?",
+        "1.e4 e5 2.Nf3 .",
+        "1.e4 e5 2.",
+        "((1.e4 e5",
+        "( 1.e4 e5",
+    ],
+)
+def test_a_bracket_or_a_stop_elsewhere_in_a_copy_of_san_is_no_move(printed: str) -> None:
+    with pytest.raises(ValueError, match="holds text that is no move"):
+        split_copied_moves(printed, None)
+
+
+@pytest.mark.parametrize(
+    ("printed", "quoted"),
+    [
+        ("1.e4 e5 2.Nf3))", "Nf3))"),
+        ("(Zf3 e5", "(Zf3"),
+        ("1.e4 e5 Zf3).", "Zf3)."),
+        ("( 1.e4 e5", "("),
+    ],
+)
+def test_a_refused_token_is_quoted_with_its_bracket_or_stop_as_printed(
+    printed: str, quoted: str
+) -> None:
+    with pytest.raises(ValueError, match=f"no move: '{re.escape(quoted)}'"):
+        split_copied_moves(printed, None)
+
+
+def test_a_bracket_or_a_stop_of_a_copy_is_no_part_of_a_move_the_game_builds(tmp_path: Path) -> None:
+    book = _book(tmp_path, "(1.e4? e5)", "2.Nf3 Nc6 3.Bb5.")
+    result = _built(book, {"moves": [_copied({"paragraph": 1}), _copied({"paragraph": 2})]})
+    assert result["ok"], result["errors"]
+    assert _moves(result) == "1. e4 $2 e5 2. Nf3 Nc6 3. Bb5 *"
+
+
+@pytest.mark.parametrize(
+    ("printed", "last"),
+    [
+        ("2.Nf3 2. \u2026 Nc6", "2. \u2026 Nc6"),
+        ("2.Nf3 2.\u00a0\u2026\u00a0Nc6", "2. \u2026 Nc6"),
+        ("2.Nf3 2. \u2026Nc6", "2. \u2026 Nc6"),
+        ("2.Nf3 2 \u2026 Nc6", "2 \u2026 Nc6"),
+    ],
+)
+def test_a_move_number_and_a_spaced_ellipsis_stay_with_their_move(printed: str, last: str) -> None:
+    assert split_copied_moves(f"1.e4 e5 {printed}", None) == ["1. e4", "e5", "2. Nf3", last]
+
+
+def test_a_copy_with_a_move_number_and_a_spaced_ellipsis_builds_the_game(tmp_path: Path) -> None:
+    book = _book(tmp_path, "1.e4 e5 2.Nf3", "2. \u2026 Nc6 3.Bb5")
+    result = _built(book, {"moves": [_copied({"paragraph": 1}), _copied({"paragraph": 2})]})
+    assert result["ok"], result["errors"]
+    assert _moves(result) == "1. e4 e5 2. Nf3 Nc6 3. Bb5 *"
+    wrong = _built(book, {"moves": [_copied({"paragraph": 2})]})
+    assert not wrong["ok"]
+    assert "is not the move's own, move 1 by White" in wrong["errors"][0]["message"]
+
+
+@pytest.mark.parametrize(
+    ("printed", "notation", "moves"),
+    [
+        ("43. Bf4+ resigns.", None, ["43. Bf4+"]),
+        ("43. Bf4+ resigns", None, ["43. Bf4+"]),
+        ("31. R \u00d7 P ! resigns.", "descriptive", ["31. R \u00d7 P !"]),
+    ],
+)
+def test_a_result_word_in_lower_case_ends_a_copy_as_it_does_capitalised(
+    printed: str, notation: str | None, moves: list[str]
+) -> None:
+    assert split_copied_moves(printed, notation) == moves
+
+
+@pytest.mark.parametrize(
+    ("printed", "word"),
+    [("21.Rxf7 wins.", "wins."), ("22...Qd5 draws.", "draws."), ("1.e4 e5 draw", "draw")],
+)
+def test_a_lower_case_wins_or_draws_is_the_books_word_and_is_refused_naming_it(
+    printed: str, word: str
+) -> None:
+    with pytest.raises(ValueError, match=f"no move: '{word}'"):
+        split_copied_moves(printed, None)
+
+
+def test_words_after_a_lower_case_result_word_are_refused_naming_them() -> None:
+    with pytest.raises(ValueError, match="no move: 'The', 'mate'"):
+        split_copied_moves("1.e4 e5 resigns. The mate", None)
+
+
+def test_a_lower_case_result_word_before_a_move_is_no_move() -> None:
+    with pytest.raises(ValueError, match="no move: 'e5'"):
+        split_copied_moves("1.e4 resigns e5", None)
+
+
 def test_a_suffix_annotation_standing_apart_goes_with_the_move_before_it() -> None:
     assert split_copied_moves("4.Bg5 ! Be7", None) == ["4. Bg5!", "Be7"]
     assert split_copied_moves("1.e4 ! e5 ?! 2.Nf3 !!", None) == ["1. e4!", "e5?!", "2. Nf3!!"]

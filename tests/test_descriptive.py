@@ -629,7 +629,8 @@ def test_a_move_number_without_periods_marks_whites_move() -> None:
 
 
 @pytest.mark.parametrize(
-    "text", ["1... P - K 4", "1. ... P - K 4", "1 . . . P - K 4", "1\u2026 P - K 4"]
+    "text",
+    ["1... P - K 4", "1. ... P - K 4", "1 . . . P - K 4", "1\u2026 P - K 4", "1. \u2026 P - K 4"],
 )
 def test_a_run_of_periods_after_a_move_number_marks_blacks_move(text: str) -> None:
     assert [r.san for r in read_line(played("e4"), text)] == ["e5"]
@@ -742,7 +743,10 @@ def test_a_long_row_reads_move_by_move() -> None:
     assert all(reading.move is not None for reading in readings)
 
 
-@pytest.mark.parametrize("word", ["Resigns.", "Resigns", "Draw", "Draw.", "Draws", "Wins."])
+@pytest.mark.parametrize(
+    "word",
+    ["Resigns.", "Resigns", "Draw", "Draw.", "Draws", "Wins.", "resigns.", "resigns"],
+)
 def test_a_word_that_ends_a_game_ends_a_rows_moves_and_is_not_read_as_a_move(word: str) -> None:
     board = chess.Board("3rk3/8/8/8/8/8/8/R2QK3 w - - 0 1")
     readings = read_line(board, f"25. Q x R ch     {word}")

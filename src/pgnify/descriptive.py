@@ -35,8 +35,9 @@ _EMPTY_BRACKETS = re.compile(r"\(\s*\)")
 O_O = re.compile(r"[O0](-[O0]){1,2}")
 _CASTLES = re.compile(r"castles?(?:\(?(K|Q)R?\)?)?", re.IGNORECASE)
 _TOKEN = re.compile(r"Kt|N|K|Q|R|B|P|x|-|[1-8()]")
-# A move number, then its periods: one marks White's move, a run of them, spaced or not, Black's.
-_MOVE_NUMBER = re.compile(r"(\d+)(?!\s*-)\s*((?:\.\s*){2,}|…|\.)?\s*")
+# A move number, then its periods: one marks White's move; a run of them, spaced or not, or an
+# ellipsis, alone or after one period, marks Black's.
+_MOVE_NUMBER = re.compile(r"(\d+)(?!\s*-)\s*((?:\.\s*){2,}|(?:\.\s*)?…|\.)?\s*")
 # A move number printed after a move on the same line, as in "P - K 4 2. P - Q 4".
 _NUMBER_AFTER = re.compile(r" (?=\d+(?:\.|…))")
 # A split falls within the first 48 characters of the text left to split.
@@ -49,8 +50,9 @@ _NOT_A_MOVE = "not a move in English descriptive notation"
 NO_FIT = "no legal move fits"
 # The error of a move that fits more than one.
 SEVERAL_FIT = "more than one legal move fits"
-# A word that ends a game's moves.
-RESULT = re.compile(r"\b(?:Resigns|Draws?|Wins)\b\.?")
+# A word that ends a game's moves. Only "resigns" is read in lower case: a lower-case "wins" or
+# "draws" is more often the annotator's verb, as in "21.Rxf7 wins.".
+RESULT = re.compile(r"\b(?:[Rr]esigns|Draws?|Wins)\b\.?")
 # A mark or annotation with more of a move after it; a mark may only end a move.
 _MID_MARK = re.compile(
     r"(?:(?<![A-Za-z])(?i:ch\.?|mate|e\.\s*p\.?)|[!?]+|=\s*(?:Q|R|B|Kt|N)\b"
@@ -337,15 +339,16 @@ class Number:
 
 
 def read_number(text: str) -> Number | None:
-    """The move number that text begins with, or None. A run of periods, spaced or not, or "…"
-    after the number marks Black's move; one period or none marks White's. A number followed by a
-    hyphen is no number, as the "0" of "0 - 0"; "10-0" has the number 1, before "0-0"."""
+    """The move number that text begins with, or None. After the number, a run of periods, spaced
+    or not, or "…", alone or after one period as in "12. …", marks Black's move; one period or none
+    marks White's. A number followed by a hyphen is no number, as the "0" of "0 - 0"; "10-0" has
+    the number 1, before "0-0"."""
     text = text.lstrip()
     number = _MOVE_NUMBER.match(text)
     if number is None:
         return None
     periods = number.group(2) or "."
-    marked = chess.BLACK if periods == "…" or periods.count(".") > 1 else chess.WHITE
+    marked = chess.BLACK if "…" in periods or periods.count(".") > 1 else chess.WHITE
     return Number(
         text[: number.end()].strip(), int(number.group(1)), marked, text[number.end() :].strip()
     )

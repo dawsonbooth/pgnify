@@ -48,6 +48,22 @@ def test_validate_moves_refuses_a_capture_check_or_mate_mark_the_move_contradict
     assert result["error"]["message"] == message
 
 
+def test_validate_moves_reads_the_multiplication_sign_as_the_capture_sign() -> None:
+    result = validate_moves("start", "1.e4 d5 2.e\u00d7d5 Qxd5 3.Nc3 Q\u00d7g2")
+    assert result["ok"] is True, result["error"]
+    assert [p["san"] for p in result["plies"]][2:] == ["exd5", "Qxd5", "Nc3", "Qxg2"]
+    mate = validate_moves("start", "1.e4 e5 2.Qh5 Nc6 3.Bc4 Nf6 4.Q\u00d7f7#")
+    assert mate["ok"] is True, mate["error"]
+
+
+def test_validate_moves_refuses_a_multiplication_sign_where_the_move_captures_nothing() -> None:
+    result = validate_moves("start", "1. e4 e5 2. N\u00d7f3")
+    assert result["error"]["move"] == "N\u00d7f3"
+    assert result["error"]["message"] == (
+        "'N\u00d7f3' marks a capture, but the move captures nothing"
+    )
+
+
 def test_validate_moves_accepts_a_check_the_source_leaves_unmarked() -> None:
     result = validate_moves("start", "1. e4 f5 2. Qh5")
     assert result["ok"] is True
@@ -75,6 +91,66 @@ def test_validate_moves_takes_the_side_to_move_from_a_black_move_number(
     result = validate_moves(BLACK_FORK, line)
     assert result["ok"] is True, result["error"]
     assert (result["side_to_move"], result["side_to_move_basis"]) == ("b", "notation")
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "1.e4 e5 2.Nf3 2\u2026Nc6",
+        "1.e4 e5 2.Nf3 2\u2026 Nc6",
+        "1.e4 e5 2.Nf3 2. \u2026 Nc6",
+        "1.e4 e5 2.Nf3 2. \u2026Nc6",
+        "1.e4 e5 2.Nf3 2.\u00a0\u2026\u00a0Nc6",
+        ["1.e4", "e5", "2.Nf3", "2\u2026Nc6"],
+        ["1.e4", "e5", "2.Nf3", "2.", "\u2026", "Nc6"],
+    ],
+)
+def test_validate_moves_reads_a_move_number_with_an_ellipsis_as_blacks(
+    line: str | list[str],
+) -> None:
+    result = validate_moves("start", line)
+    assert result["ok"] is True, result["error"]
+    assert [p["san"] for p in result["plies"]] == ["e4", "e5", "Nf3", "Nc6"]
+
+
+@pytest.mark.parametrize("line", ["2\u2026Kg7", "2. \u2026 Kg7"])
+def test_validate_moves_refuses_an_ellipsis_number_that_contradicts_the_side_to_move(
+    line: str,
+) -> None:
+    result = validate_moves(FORK, line)
+    assert result["ok"] is False
+    assert result["error"]["index"] == 0
+    assert "marks Black's move" in result["error"]["message"]
+
+
+def test_validate_moves_takes_the_side_to_move_from_an_ellipsis_number() -> None:
+    result = validate_moves(BLACK_FORK, "1\u2026Ne2+ 2.Kf1 Nxc1")
+    assert result["ok"] is True, result["error"]
+    assert (result["side_to_move"], result["side_to_move_basis"]) == ("b", "notation")
+
+
+def test_validate_moves_joins_a_figurine_to_a_capture_with_the_multiplication_sign() -> None:
+    result = validate_moves("start", "1.e4 d5 2.[aaaaaa]c3 d\u00d7e4 3.[aaaaaa] \u00d7e4")
+    assert result["ok"] is True, result["error"]
+    assert result["pictures"] == {"aaaaaa": "N"}
+    assert result["plies"][-1]["san"] == "Nxe4"
+
+
+def test_validate_moves_reads_two_periods_after_a_move_number_as_blacks() -> None:
+    result = validate_moves("start", "1.e4 e5 2.Nf3 2..Nc6")
+    assert result["ok"] is True, result["error"]
+    refused = validate_moves(FORK, "2..Kg7")
+    assert refused["error"]["index"] == 0
+    assert "marks Black's move" in refused["error"]["message"]
+    alone = validate_moves(BLACK_FORK, "1..Ne2+ 2.Kf1 Nxc1")
+    assert alone["ok"] is True, alone["error"]
+    assert (alone["side_to_move"], alone["side_to_move_basis"]) == ("b", "notation")
+
+
+def test_validate_moves_reads_no_number_glued_to_a_move_without_a_period() -> None:
+    result = validate_moves("start", "1.e4 e5 2Nf3")
+    assert result["ok"] is False
+    assert result["error"]["move"] == "2Nf3"
 
 
 def test_validate_moves_refuses_a_move_number_that_contradicts_the_side_to_move() -> None:

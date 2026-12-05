@@ -21,12 +21,11 @@ import pymupdf
 from pgnify import descriptive, doc_tools
 from pgnify.outputs import locked, replace_json, replace_text
 
-_MOVE_NUMBER = re.compile(r"^\d+(\.*)$")
-_GLUED_MOVE_NUMBER = re.compile(r"^\d+(\.+)(\S+)$")
 _MOVE_NUMBER_PREFIX = re.compile(r"^\d*(\.+|…)")
-# The side a move number's periods mark: one for White, three for Black.
-_PERIODS = {".": chess.WHITE, "...": chess.BLACK}
 _SUFFIX = re.compile(r"(!!|\?\?|!\?|\?!|!|\?)$")
+# What may end a copy's last move: the bracket that closes a line the book prints in brackets, and
+# the punctuation that ends its sentence.
+_CLOSING = re.compile(r"\)?[.,;]?$")
 _UNICODE_FIGURINE = re.compile("[\u2654-\u265f]")
 _SUFFIX_NAGS = {"!": 1, "?": 2, "!!": 3, "??": 4, "!?": 5, "?!": 6}
 _SIDES = {chess.WHITE: "White", chess.BLACK: "Black"}
@@ -119,13 +118,15 @@ def validate_moves(
     move is the one the line's first move number marks (1. for White, 1... for Black); without
     one, it is deduced as the only side that can play the whole line, or White is assumed when
     both sides can or neither can.
-    moves: a line of PGN movetext, as one string or a list: SAN moves with move numbers (1., 1...
-    or 1), suffix annotations (! ? !! ?? !? ?!), NAGs ($1) and a final result, as PGN allows.
-    A move number marking the other side's move is an error, and so is a capture, check or mate
-    mark that the move contradicts. validate_moves checks only the side a move number marks;
-    build_pgn also checks its value. A number without periods marks White's move in build_pgn and
-    on a descriptive item of validate_moves, and no side on a SAN one. Give a piece the book prints
-    as a picture by the picture's id, as build_pgn takes it: "2 [0ebed3]c3".
+    moves: a line of PGN movetext, as one string or a list: SAN moves with move numbers (1., 1...,
+    1\u2026, 1. \u2026 or 1), suffix annotations (! ? !! ?? !? ?!), NAGs ($1) and a final result, as
+    PGN allows. A capture may be printed with the multiplication sign, "e\u00d7d5" or
+    "N\u00d7e7+", which is read as the "x" of SAN. A move number marking the other side's move is
+    an error, and so is a capture, check or mate mark that the move contradicts. validate_moves
+    checks only the side a move number marks; build_pgn also checks its value. A number without
+    periods marks White's move in build_pgn and on a descriptive item of validate_moves, and no
+    side on a SAN one. Give a piece the book prints as a picture by the picture's id, as build_pgn
+    takes it: "2 [0ebed3]c3".
 
     notation, optional: "descriptive" for a book that prints its moves in English descriptive
     notation, such as "P - K 4", "Kt x B ch" and "Castles". Give the moves as the book prints them,
@@ -202,23 +203,44 @@ def validate_moves(
 
 
 def _movetext(tokens: list[str]) -> list[tuple[str, chess.Color | None]]:
-    """A line of PGN movetext as its moves, each with the side its move number marks: White by
-    one period, Black by three, else None. Move numbers, NAGs, suffix annotations and a final
-    result are PGN syntax, not moves; any other token is passed on as a move, for python-chess
-    to accept or refuse."""
+    """A line of PGN movetext as its moves, each with the side its move number marks, as
+    descriptive.read_number reads it: White by one period, Black by more, or by an ellipsis, "2…"
+    or "2. …", else None. A number may stand alone, its ellipsis apart or not, or be glued to its
+    move after a period or an ellipsis. Move numbers, NAGs, suffix annotations and a final result
+    are PGN syntax, not moves; any other token is passed on as a move, for python-chess to accept
+    or refuse."""
+    joined = _joined_numbers(tokens)
     line: list[tuple[str, chess.Color | None]] = []
     marked = None
-    for index, token in enumerate(tokens):
-        if _NAG.match(token) or (token in _RESULTS and index == len(tokens) - 1):
+    for index, token in enumerate(joined):
+        if _NAG.match(token) or (token in _RESULTS and index == len(joined) - 1):
             continue
-        if number := _MOVE_NUMBER.match(token):
-            marked = _PERIODS.get(number.group(1))
+        if _number_alone(token):
+            marked = _side_marked(token)
             continue
-        if glued := _GLUED_MOVE_NUMBER.match(token):
-            marked, token = _PERIODS.get(glued.group(1)), glued.group(2)
+        if (number := _numbered(token)) and (side := _side_marked(number.printed)) is not None:
+            marked, token = side, number.rest
         line.append((_SUFFIX.sub("", token), marked))
         marked = None
     return line
+
+
+def _side_marked(number: str) -> chess.Color | None:
+    """The side a move number marks: by a period or an ellipsis after it, else no side."""
+    read = descriptive.read_number(number)
+    return read.marked if read and any(sign in read.printed for sign in ".…") else None
+
+
+def _joined_numbers(tokens: list[str]) -> list[str]:
+    """The tokens, each move number alone joined to the periods or ellipsis printed apart after
+    it."""
+    joined: list[str] = []
+    for token in tokens:
+        if joined and _number_alone(joined[-1]) and token.startswith((".", "…")):
+            joined[-1] += f" {token}"
+        else:
+            joined.append(token)
+    return joined
 
 
 class NotMoveError(ValueError):
@@ -290,14 +312,15 @@ def _san_moves(
     the text that is no move, and each text of two moves run together with the two. A suffix
     annotation standing apart goes with the move before it. A number is read as a typed san's, by
     _numbered and descriptive.read_number, alone or glued to its move, its ellipsis apart or not.
-    A PGN result that ends the tokens is left out, and so is a word descriptive.RESULT finds, with
-    a number just before it; any token after the word is no move."""
+    A PGN result that ends the tokens is left out, and so is a word descriptive.RESULT finds, with a
+    number just before it; any token after the word is no move. The "(" that may begin the first
+    token and the ")", full stop, comma or semicolon that may end the last, as _unframed cuts them
+    off, are left out; a bracket, comma or semicolon elsewhere, or a full stop outside a move
+    number, is no move."""
+    tokens, opening, closing = _unframed(tokens)
     joined: list[str] = []
-    for token in tokens:
-        after_number = bool(joined) and _number_alone(joined[-1])
-        if after_number and token.startswith((".", "…")):
-            joined[-1] += f" {token}"
-        elif joined and not after_number and _SUFFIX.fullmatch(token):
+    for token in _joined_numbers(tokens):
+        if joined and not _number_alone(joined[-1]) and _SUFFIX.fullmatch(token):
             joined[-1] += token
         else:
             joined.append(token)
@@ -327,10 +350,30 @@ def _san_moves(
         if pair := _run_together(move):
             runs.append((move, *pair))
         else:
-            not_moves.append(move)
+            first, last = index == 0 and move == token, index == len(joined) - 1
+            not_moves.append((opening if first else "") + move + (closing if last else ""))
     if number:
         not_moves.append(number)
     return found, not_moves, runs
+
+
+def _unframed(tokens: list[str]) -> tuple[list[str], str, str]:
+    """The tokens of a copy of SAN, then the "(" that begins the first and the ")" and full stop,
+    comma or semicolon that end the last, each cut off, or "" where there is none. Only one of
+    each is cut: "Nf3))" loses its last ")" alone. A first token "(" is left whole, and so is a
+    last token that is nothing but these, as ").", or a move number alone, as "12."."""
+    if not tokens:
+        return tokens, "", ""
+    tokens = list(tokens)
+    opening = "(" if tokens[0].startswith("(") and len(tokens[0]) > 1 else ""
+    tokens[0] = tokens[0][len(opening) :]
+    last = tokens[-1]
+    closing = ""
+    if not _number_alone(last):
+        bare = _CLOSING.sub("", last)
+        closing = last[len(bare) :] if bare else ""
+        tokens[-1] = last[: len(last) - len(closing)]
+    return tokens, opening, closing
 
 
 def _number_alone(token: str) -> bool:
@@ -346,7 +389,7 @@ def _run_together(text: str) -> tuple[str, str] | None:
 
     def is_one_move(part: str) -> bool:
         san = _SUFFIX.sub("", _PICTURE.sub("N", part))
-        match = chess.SAN_REGEX.match(san)
+        match = chess.SAN_REGEX.match(_capture_x(san))
         return _sanlike(san) and not (match and match[1] and match[5])
 
     splits = [
@@ -1016,12 +1059,13 @@ def _parse(board: chess.Board, san: str, marks: bool = True) -> chess.Move:
     book's moves are not silently corrected. Without marks, as when pictures are read and the
     side to move deduced, the marks are left to the move's own check, so that a wrong mark
     decides neither the piece nor the side to move, and is reported at its move."""
-    move = board.parse_san(san)
+    plain = _capture_x(san)
+    move = board.parse_san(plain)
     if not move:
         raise ValueError(f"{san!r} is a null move")
     if not marks:
         return move
-    if "x" in san and not board.is_capture(move):
+    if "x" in plain and not board.is_capture(move):
         raise ValueError(f"{san!r} marks a capture, but the move captures nothing")
     if san.endswith("+") and not board.gives_check(move):
         raise ValueError(f"{san!r} marks check, but the move gives no check")
@@ -1123,9 +1167,17 @@ class MoveReadings(NamedTuple):
     notes: dict[str, str]
 
 
+def _capture_x(san: str) -> str:
+    """The SAN with "\u00d7", the capture sign some books print, read as "x"."""
+    return san.replace("\u00d7", "x")
+
+
 def _sanlike(san: str) -> bool:
-    """Whether the text has the shape of a SAN move, legal or not."""
-    return bool(chess.SAN_REGEX.match(san) or descriptive.O_O.fullmatch(san.rstrip("+#")))
+    """Whether the text has the shape of a SAN move, legal or not. A multiplication sign reads as
+    "x", as in a book that prints "Q\u00d7d5"."""
+    return bool(
+        chess.SAN_REGEX.match(_capture_x(san)) or descriptive.O_O.fullmatch(san.rstrip("+#"))
+    )
 
 
 def _read_notation_move(
@@ -1635,10 +1687,11 @@ def build_pgn(
     alone taking its side to move and its move number from the number of the main line's first
     move, where that move carries one, else its side as validate_moves deduces it from the main
     line; comment, before the first move, alone for a text-only game; moves, the main line, each
-    move with its san (a suffix annotation such as "d5!" is read as its NAG; a capture, check or
-    mate mark that the move contradicts is an error; a move may carry its number, as "17. Nf3"
-    or "17...Nf6", which must be the move's own: one period or none marks White's move, a run of
-    periods or "…" Black's) and optionally comment, the book's commentary after that move, nags
+    move with its san (a suffix annotation such as "d5!" is read as its NAG; a capture's
+    multiplication sign, "e\u00d7d5", is read as "x"; a capture, check or mate mark that the move
+    contradicts is an error; a move may carry its number, as "17. Nf3" or "17...Nf6", which must
+    be the move's own: one period or none marks White's move, a run of periods or "…", alone or
+    after one period, Black's) and optionally comment, the book's commentary after that move, nags
     (1 !, 2 ?, 3 !!, 4 ??, 5 !?, 6 ?!) and variations, the lines that replace this move, a list of
     lines each a list of moves in the same form, whose moves may have variations of their own: a
     line's first move is made instead of this move, by the same side, from the position before

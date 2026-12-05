@@ -106,6 +106,21 @@ def test_build_pgn_reads_a_suffix_annotation_on_a_move_as_its_nag() -> None:
     assert [node.nags for node in game.mainline()] == [{1}, {6}, {3}]
 
 
+def test_build_pgn_reads_the_multiplication_sign_as_the_capture_sign() -> None:
+    spec: GameSpec = {"moves": move_specs("e4", "d5", "e\u00d7d5", "Q\u00d7d5", "Nc3", "Q\u00d7g2")}
+    result = build_pgn(spec)
+    assert result["ok"] is True, result["errors"]
+    assert movetext(result["pgn"]) == "1. e4 d5 2. exd5 Qxd5 3. Nc3 Qxg2 *"
+
+
+def test_build_pgn_reads_a_move_number_with_a_spaced_ellipsis_as_blacks() -> None:
+    result = build_pgn({"moves": move_specs("e4", "1. \u2026 e5")})
+    assert result["ok"] is True, result["errors"]
+    assert movetext(result["pgn"]) == "1. e4 e5 *"
+    wrong = build_pgn({"moves": move_specs("1. \u2026 e4")})
+    assert "marks Black's move" in wrong["errors"][0]["message"]
+
+
 def test_build_pgn_reads_a_spec_given_as_json_text() -> None:
     spec: GameSpec = {"moves": [{"san": "e4", "variations": [move_specs("d4", "d5")]}]}
     assert build_pgn(json.dumps(spec)) == build_pgn(spec)

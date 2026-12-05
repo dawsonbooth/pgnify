@@ -140,13 +140,17 @@ MOVE_COPIES = """A move may give copy, a copy as above, in place of san, exactly
 pgnify copies the book's moves, so that they need not be typed again. One copy may give a run of
 moves, as paragraphs [4, 20] that print one each, or "1.e4 e5 2.Nf3 Nc6": with notation
 "descriptive" they are split as the book prints them, with their numbers and rows, else as SAN
-movetext. The comment, nags and variations of the move go on the last of them. A number printed
-before a move is checked as a typed one is. A result that ends the copy, such as "Resigns", or 1-0
-in SAN, is left out: the game's result goes in result. A copy with words between its moves is
-refused, naming them: copy only the moves, as one copy for each run, or type them as printed, and
-put the words in the comment of the move before. The result also has copied_moves (each copy's
-first move's path, how many moves it gave, its first and last five words, and its fixes). write_pgn
-counts the moves of a copy with a fix as typed."""
+movetext, in which a capture's multiplication sign, "e\u00d7d5", is read as "x". The comment, nags
+and variations of the move go on the last of them. A number printed before a move is checked as a
+typed one is. A copy of SAN may begin with "(" set against its first move, and end with ")", a
+full stop, comma or semicolon, or ")" and one of those, set against its last, as in
+"(1.Nd1? Rxd1)." or a move that ends a sentence; these are left out. A bracket, comma or semicolon
+elsewhere, or a full stop outside a move number, is no move. A result that ends the copy, such as
+"Resigns", or 1-0 in SAN, is left out: the game's result goes in result. A copy with words between
+its moves is refused, naming them: copy only the moves, as one copy for each run, or type them as
+printed, and put the words in the comment of the move before. The result also has copied_moves
+(each copy's first move's path, how many moves it gave, its first and last five words, and its
+fixes). write_pgn counts the moves of a copy with a fix as typed."""
 
 PIECES = """pieces, optional: the piece of each figurine the book prints, as the book's key gives
 them, an object such as {"0ebed3": "N", "♗": "B", "¢": "K"}. A key is a picture's id as doc_text

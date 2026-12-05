@@ -37,7 +37,7 @@ PICTURE_ID = r"[0-9a-f]{6}"
 MARK = re.compile(rf"\[picture \d+: ({PICTURE_ID})\]")
 # A move's square or capture, such as "f3", "xf2", "bd2" or "N1d2" without its piece, which a
 # picture before it stands for.
-SQUARE = r"(?:[a-h][1-8]?|[1-8])?x?[a-h][1-8](?![A-Za-z0-9])"
+SQUARE = r"(?:[a-h][1-8]?|[1-8])?[x\u00d7]?[a-h][1-8](?![A-Za-z0-9])"
 # A picture, and the blanks that part it from a square or a capture on its line, if one follows.
 _BEFORE_SQUARE = re.compile(MARK.pattern + rf"(?:([ \t]*)(?={SQUARE}))?")
 # What a text ends with, or begins with, where a move may be split: a picture and the blanks after
