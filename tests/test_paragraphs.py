@@ -7,7 +7,15 @@ from typing import Any
 
 import pymupdf
 import pytest
-from support import SPACED_ROW, TOUCHING_ROW, foot, touching_row, write_text_epub
+from support import (
+    SPACED_ROW,
+    TOUCHING_ROW,
+    foot,
+    narrow_epub,
+    touching_row,
+    unreadable,
+    write_text_epub,
+)
 
 from pgnify import doc_tools, paragraphs
 from pgnify.doc_tools import doc_info, doc_search, doc_text, lines_of, merged_lines
@@ -118,9 +126,6 @@ def test_a_pdf_and_an_epub_whose_markup_cannot_be_read_have_no_numbers(
 ) -> None:
     assert "¶" not in _text(two_pages, 1) + _text(two_pages, 2)
     book = write_text_epub(tmp_path / "unreadable.epub", "<p>Some words here.</p>")
-
-    def unreadable(path: str) -> None:
-        raise KeyError(path)
 
     monkeypatch.setattr(paragraphs, "_markup", unreadable)
     assert paragraph_numbers(str(book)) == {}
@@ -272,6 +277,17 @@ def test_cells_the_layout_sets_on_one_line_each_begin_a_line_with_a_number_of_th
 def test_the_prose_of_a_book_reads_cells_cut_apart_as_doc_text_gives_them(tmp_path: Path) -> None:
     book = write_text_epub(tmp_path / "row.epub", TOUCHING_ROW)
     assert book_prose(book).readings == (" Kt x Q Kt B ",)
+
+
+def test_the_prose_of_a_book_joins_a_line_break_after_a_dash_as_the_markup_has_it(
+    tmp_path: Path,
+) -> None:
+    for sign, joint in (("\u2014", "-"), (" \u2014 ", " ")):
+        words = f"Black resigns at once{sign}White wins the pawn."
+        book = narrow_epub(tmp_path / "dash.epub", words)
+        with pymupdf.open(book) as doc:
+            assert lines_of(doc, 1)[0].endswith("\u2014")
+        assert book_prose(book).readings == (f" Black resigns at once{joint}White wins the pawn ",)
 
 
 def test_a_hit_on_a_page_with_cut_lines_joins_its_lines_by_the_paragraphs_doc_text_gives(

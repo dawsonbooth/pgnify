@@ -16,7 +16,7 @@ from support import (
     ocr_scan,
 )
 
-from pgnify.prose import book_prose
+from pgnify.prose import book_prose, passages
 from pgnify.report import (
     CAVEAT,
     MACHINE_READING,
@@ -159,6 +159,15 @@ def test_a_comment_may_leave_out_or_keep_a_caption_inside_a_sentence(
     reflowed: Path, comment: str
 ) -> None:
     assert not_word_for_word(comment, reflowed) == []
+
+
+def test_an_opening_parenthesis_set_against_the_word_before_it_parts_the_words() -> None:
+    assert passages("Black plays 5...Nc6!(better) here") == ["Black plays", "better here"]
+    assert passages("Black plays 5...Nc6! (better) here") == ["Black plays", "better here"]
+    # A full stop after a closing parenthesis stays with its word.
+    assert passages("on the long diagonal). An added problem") == [
+        "on the long diagonal. An added problem"
+    ]
 
 
 @pytest.mark.parametrize(

@@ -6,7 +6,7 @@ import shutil
 import zipfile
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 import pymupdf
 import pytest
@@ -128,6 +128,17 @@ def write_text_epub(destination: Path, body: str) -> Path:
         "OEBPS/board.png": png(160, 160, 200),
     }
     return write_epub(destination, files)
+
+
+def narrow_epub(destination: Path, markup: str) -> Path:
+    """An EPUB of one paragraph with the markup given, set narrow so that the layout breaks its
+    lines."""
+    return write_text_epub(destination, f'<p style="width:12em">{markup}</p>')
+
+
+def unreadable(path: str) -> NoReturn:
+    """Stands for paragraphs._markup where an EPUB's markup cannot be read."""
+    raise KeyError(path)
 
 
 def write_chapters_epub(

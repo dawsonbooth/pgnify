@@ -574,6 +574,16 @@ def _with_pieces(
 Place = tuple[int, int]
 
 
+class Line(NamedTuple):
+    """A line of an EPUB's page: its text; whether it begins a block of the markup; and whether the
+    markup has white space between it and the line before, as Numbers.spaced says, else None. A
+    PDF's lines begin no block and have no such mark."""
+
+    text: str
+    begins: bool
+    spaced: bool | None = None
+
+
 class Passage(NamedTuple):
     """A passage copied: its text, where it begins and ends, the fixes made in it, and the text as
     the page has it, before the fixes and the letters."""
@@ -795,10 +805,10 @@ def _copy_paragraphs(pages: "_Pages", copy: Copy) -> Passage:
     )
 
 
-def _is_picture_line(page: list[tuple[str, bool]], line: int, paragraph: str) -> bool:
+def _is_picture_line(page: list[Line], line: int, paragraph: str) -> bool:
     """Whether the paragraph that begins at the line and runs to the page's end is one line of
     pictures alone, as a diagram is."""
-    lines = [text for text, _ in page[line:] if text.strip()]
+    lines = [each.text for each in page[line:] if each.text.strip()]
     return len(lines) == 1 and ONLY_PICTURES.fullmatch(paragraph) is not None
 
 
@@ -853,10 +863,10 @@ def _not_inside_a_move(
         raise ValueError(f"{said}: quote the move whole, {quote}")
 
 
-def _ending_pictures(page: list[tuple[str, bool]]) -> str | None:
+def _ending_pictures(page: list[Line]) -> str | None:
     """The marks of the pictures the last line of the page's text ends with, if it ends with
     any: alone, several together, or after the line's words."""
-    last = next((" ".join(line.split()) for line, _ in reversed(page) if line.strip()), "")
+    last = next((" ".join(line.text.split()) for line in reversed(page) if line.text.strip()), "")
     found = _PICTURES_AT_END.search(last)
     return found[0].strip() if found else None
 
@@ -872,7 +882,7 @@ class _Pages:
         self.lettered: set[str] = set()
         self.epub = path is not None and Path(path).suffix.lower() == ".epub"
         self.doc: pymupdf.Document | None = None
-        self.read: dict[int, list[tuple[str, bool]]] = {}
+        self.read: dict[int, list[Line]] = {}
 
     def __enter__(self) -> "_Pages":
         return self
@@ -887,9 +897,8 @@ class _Pages:
             self.doc.close()
             self.doc = None
 
-    def page(self, number: int) -> list[tuple[str, bool]]:
-        """The lines of a page's text, each with whether it begins a block of the markup, as
-        doc_text numbers them; a PDF has no such marks."""
+    def page(self, number: int) -> list[Line]:
+        """The lines of a page's text, as Line gives them."""
         assert self.path is not None, "a copy reads a book"
         if number not in self.read:
             if self.doc is None:
@@ -897,7 +906,10 @@ class _Pages:
             numbers = self.numbers(number)
             lines = doc_tools.lines_of(self.doc, number, numbers.cuts if numbers else None)
             starts = numbers.lines if numbers else ()
-            self.read[number] = [(line, index in starts) for index, line in enumerate(lines)]
+            spaced = numbers.spaced if numbers else {}
+            self.read[number] = [
+                Line(line, index in starts, spaced.get(index)) for index, line in enumerate(lines)
+            ]
         return self.read[number]
 
     def numbers(self, number: int) -> Numbers | None:
@@ -1166,22 +1178,21 @@ def _is(value: Any, kind: type) -> bool:
     return isinstance(value, kind) and not isinstance(value, bool)
 
 
-def _joined(
-    pages: list[list[tuple[str, bool]]], epub: bool = True
-) -> tuple[str, list[tuple[int, int]]]:
+def _joined(pages: list[list[Line]], epub: bool = True) -> tuple[str, list[tuple[int, int]]]:
     """The lines of the pages as one text, and where each page's lines begin and end in it. Lines
-    are joined by a space, but directly after a soft hyphen, the soft hyphens removed, after a
-    hyphen that ends a line after a word, before a word on the next, as prose.LINE_END_HYPHEN
-    reads it, and after an ellipsis before a picture or a figurine, as in
-    "2...[picture 5: f4c1b7]", where the book's markup has no space; a line that begins a block
-    begins a line of the text, and a page break is joined as a line break is. The lines of a PDF,
-    which marks no paragraphs, are joined by doc_tools.LINE, which no figurine is joined across."""
+    are joined by a space, but directly after a soft hyphen, the soft hyphens removed, and where
+    Line.spaced says the markup has no white space. Where it does not say, they are also joined
+    directly after a hyphen that ends a line after a word, before a word on the next, as
+    prose.LINE_END_HYPHEN reads it, and after an ellipsis before a picture or a figurine, as in
+    "2...[picture 5: f4c1b7]"; a line that begins a block begins a line of the text, and a page
+    break is joined as a line break is. The lines of a PDF, which marks no paragraphs, are joined
+    by doc_tools.LINE, which no figurine is joined across."""
     text, extents, _ = _blocks(pages, epub)
     return text, extents
 
 
 def _blocks(
-    pages: list[list[tuple[str, bool]]], epub: bool = True
+    pages: list[list[Line]], epub: bool = True
 ) -> tuple[str, list[tuple[int, int]], list[dict[int, int]]]:
     """_joined, and for each page where each of its lines that begins a block begins in the text,
     by the line's index on the page."""
@@ -1190,7 +1201,7 @@ def _blocks(
     for page in pages:
         begin = None
         starts = {}
-        for index, (line, begins) in enumerate(page):
+        for index, (line, begins, spaced) in enumerate(page):
             piece = " ".join(line.split())
             clean = piece.replace(SOFT_HYPHEN, "")
             if not clean:
@@ -1198,10 +1209,13 @@ def _blocks(
             if text:
                 if begins:
                     text += "\n"
-                elif glue == " " and text.endswith(("...", "…")) and _FIGURINE.match(clean):
-                    pass
                 else:
-                    joint = "" if LINE_END_HYPHEN.search(f"{before}\n{line}") else glue
+                    if spaced is None:
+                        spaced = not (
+                            LINE_END_HYPHEN.search(f"{before}\n{line}")
+                            or (text.endswith(("...", "…")) and _FIGURINE.match(clean))
+                        )
+                    joint = glue if spaced else ""
                     text += joint if epub or joint != " " else doc_tools.LINE
             if begin is None:
                 begin = len(text)

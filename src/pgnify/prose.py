@@ -16,8 +16,8 @@ from pathlib import Path
 
 import pymupdf
 
-from pgnify.doc_tools import page_text
-from pgnify.paragraphs import page_cuts
+from pgnify.doc_tools import lines_of
+from pgnify.paragraphs import page_cuts, page_glued
 
 # Move notation as books and comments print it, with its number, marks and punctuation.
 MOVE = re.compile(
@@ -31,8 +31,10 @@ RESULT = re.compile(r"(1-0|0-1|1/2-1/2|\u00bd-\u00bd)[,.;:]*")
 # A soft hyphen only marks where a word may break: it is removed, with the line break after it.
 SOFT = re.compile(r"\u00ad\s*")
 # Curly quotes, dashes and the ellipsis as typed on a keyboard; a figurine as its piece's
-# letter, a pawn's as nothing, and a dagger for check as +; a bullet as a space; and parentheses
-# removed, since a run may give a book's parenthesis as a comment of its own.
+# letter, a pawn's as nothing, and a dagger for check as +; and a bullet as a space. A run may
+# give a book's parenthesis as a comment of its own, so an opening one reads as a space, as a book
+# may set it against the word before, and a closing one as nothing, keeping a full stop after it
+# with its word.
 TYPOGRAPHY = str.maketrans(
     {
         **dict(zip("♔♕♖♗♘♚♛♜♝♞", "KQRBNKQRBN", strict=True)),
@@ -48,7 +50,7 @@ TYPOGRAPHY = str.maketrans(
         "\u2014": "-",
         "\u2026": "...",
         "\u2022": " ",
-        "(": "",
+        "(": " ",
         ")": "",
     }
 )
@@ -174,8 +176,14 @@ def book_prose(path: Path | str) -> BookProse:
     """The prose of a book's pages, in each of its readings, as comments' prose is compared with
     it."""
     with pymupdf.open(path) as doc:
-        cuts = page_cuts(str(path))
-        text = "".join(page_text(page, cuts.get(page.number + 1)) for page in doc)
+        cuts, glued = page_cuts(str(path)), page_glued(str(path))
+        pieces: list[str] = []
+        for number in range(1, doc.page_count + 1):
+            for index, line in enumerate(lines_of(doc, number, cuts.get(number))):
+                if index in glued.get(number, ()):
+                    pieces.pop()
+                pieces += [line, "\n"]
+        text = "".join(pieces)
         typeset = not doc.is_reflowable
     found = (f" {bare(prose(reading))} " for reading in readings(text, typeset))
     return BookProse(tuple(dict.fromkeys(found)))

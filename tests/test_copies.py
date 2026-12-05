@@ -5,7 +5,7 @@ from typing import Any, cast
 
 import pymupdf
 import pytest
-from support import SPACED_ROW, TOUCHING_ROW, foot, write_text_epub
+from support import SPACED_ROW, TOUCHING_ROW, foot, narrow_epub, unreadable, write_text_epub
 
 from pgnify import copies, doc_tools, paragraphs
 from pgnify.chess_tools import read_games
@@ -13,6 +13,7 @@ from pgnify.copies import (
     Copy,
     CopyingGameSpec,
     CopyingMoveSpec,
+    Line,
     Passage,
     _Copier,
     _joined,
@@ -90,7 +91,10 @@ def test_a_line_ending_in_a_hyphen_joins_the_next_directly_in_a_pdf(hyphenated: 
 
 
 def test_a_soft_hyphen_ends_a_line_and_is_removed_where_the_word_joins() -> None:
-    lines = [("Black cannot stop the inevi\u00ad", False), ("table mate on the h-file.", False)]
+    lines = [
+        Line("Black cannot stop the inevi\u00ad", False),
+        Line("table mate on the h-file.", False),
+    ]
     assert _joined([lines])[0] == "Black cannot stop the inevitable mate on the h-file."
 
 
@@ -134,14 +138,14 @@ def test_the_words_a_copy_ends_with_on_its_own_page_win_over_those_on_the_next(
 
 def test_the_lines_of_a_page_join_without_a_space_after_an_ellipsis_before_a_figurine() -> None:
     def joined(*lines: str) -> str:
-        return _joined([[(line, False) for line in lines]])[0]
+        return _joined([[Line(line, False) for line in lines]])[0]
 
     assert joined("2...", "[picture 5: f4c1b7] f6:") == "2...[picture 5: f4c1b7] f6:"
     assert joined("2\u2026", "\u2657b5") == "2\u2026\u2657b5"
     assert joined("2...", "Nf3") == "2... Nf3"
     assert joined("then", "[picture 5: f4c1b7] f6") == "then [picture 5: f4c1b7] f6"
     # A block begins a line of its own.
-    assert _joined([[("2...", False), ("\u2657b5", True)]])[0] == "2...\n\u2657b5"
+    assert _joined([[Line("2...", False), Line("\u2657b5", True)]])[0] == "2...\n\u2657b5"
 
 
 def test_a_copy_matches_straight_and_curved_quotes_alike_and_copies_the_books(
@@ -848,7 +852,7 @@ def test_a_copy_across_a_page_that_ends_with_a_picture_is_refused(
 def test_the_pictures_a_page_ends_with_are_found_in_the_shapes_the_layout_gives(
     last: str, pictures: str | None
 ) -> None:
-    page = [("A line before.", True), (last, False), ("", False)]
+    page = [Line("A line before.", True), Line(last, False), Line("", False)]
     assert copies._ending_pictures(page) == pictures
 
 
@@ -1024,9 +1028,6 @@ def test_a_paragraph_is_refused_in_a_pdf_and_in_an_epub_whose_markup_cannot_be_r
         "paragraphs: name the passage by from and to"
     )
     book = write_text_epub(tmp_path / "unreadable.epub", "<p>Some words here.</p>")
-
-    def unreadable(path: str) -> None:
-        raise KeyError(path)
 
     monkeypatch.setattr(paragraphs, "_markup", unreadable)
     assert "¶" not in doc_tools.doc_text(str(book), 1)["pages"][0]["text"]
@@ -1206,7 +1207,7 @@ def test_a_fix_that_deletes_a_diagram_between_two_paragraphs_leaves_one_line_bre
 
 def test_a_hyphen_after_a_word_joins_the_next_line_directly_if_that_begins_with_a_word() -> None:
     def joined(*lines: str) -> str:
-        return _joined([[(line, False) for line in lines]])[0]
+        return _joined([[Line(line, False) for line in lines]])[0]
 
     assert joined("clear-", "cut and to the point") == "clear-cut and to the point"
     assert joined("well- ", "known") == "well-known"
@@ -1218,8 +1219,8 @@ def test_a_hyphen_after_a_word_joins_the_next_line_directly_if_that_begins_with_
     assert joined("d- ", " and f-pawns") == "d- and f-pawns"
     assert joined("Larsen (1935-", "), a pawn") == "Larsen (1935- ), a pawn"
     # Across a page break, and past a line with nothing on it.
-    assert _joined([[("f7-", False)], [("pawn", False)]])[0] == "f7-pawn"
-    assert _joined([[("K\u00a0-", False)], [("\u00a0Kt", False)]])[0] == "K - Kt"
+    assert _joined([[Line("f7-", False)], [Line("pawn", False)]])[0] == "f7-pawn"
+    assert _joined([[Line("K\u00a0-", False)], [Line("\u00a0Kt", False)]])[0] == "K - Kt"
     assert joined("f7-", "", "pawn") == "f7-pawn"
     # A soft hyphen still joins directly, whatever begins the next line.
     assert joined("inevi\u00ad", " table") == "inevitable"
@@ -1231,6 +1232,103 @@ def test_a_copy_across_a_break_after_the_dash_of_a_move_keeps_the_books_spacing(
     lines = ["Check: 1 R - Q 7, K\u00a0-", "\u00a0R\u00a01; 2\u00a0K - Kt 2."]
     book = write_text_epub(tmp_path / "dash.epub", "<p>" + "<br/>".join(lines) + "</p>")
     assert _copy(book, 1, "Check:", "Kt 2.") == "Check: 1 R - Q 7, K - R 1; 2 K - Kt 2."
+
+
+HIDDEN = '<span style="display:none">hidden</span>'
+
+
+@pytest.mark.parametrize(
+    ("markup", "copied"),
+    [
+        ("Black resigns at once\u2014White wins the pawn.", "once\u2014White wins"),
+        ("Black resigns at once \u2014 White wins the pawn.", "once \u2014 White wins"),
+        ("Black resigns at once\u2014<br/>White wins the pawn.", "once\u2014 White wins"),
+        ("Black says that after 21\u2026<b>Nc6</b> 22 Qd2 the knight.", "21\u2026Nc6 22"),
+        ("Black says that after 21\u2026 <b>Nc6</b> 22 Qd2 the knight.", "21\u2026 Nc6 22"),
+        (
+            "Black says that after 21\u2026 <b>\u2657b5</b> 22 Qd2 the knight.",
+            "21\u2026 \u2657b5 22",
+        ),
+        ("Black says that after 21\u2026<b>\u2657b5</b> 22 Qd2 the knight.", "21\u2026\u2657b5 22"),
+        # The line is not found where the line before it ends, so the ellipsis is joined by a space.
+        (f"Black says that after 21\u2026{HIDDEN}<b>Nc6</b> 22 Qd2 the knight.", "21\u2026 Nc6 22"),
+    ],
+    ids=[
+        "dash",
+        "spaced-dash",
+        "dash-and-line-break",
+        "ellipsis",
+        "spaced-ellipsis",
+        "spaced-figurine",
+        "figurine",
+        "not-found",
+    ],
+)
+def test_a_break_after_a_dash_or_an_ellipsis_is_joined_as_the_markup_has_it(
+    tmp_path: Path, markup: str, copied: str
+) -> None:
+    book = narrow_epub(tmp_path / "narrow.epub", markup)
+    assert any(line.endswith(("\u2014", "\u2026")) for line in _lines(book, 1)[:-1])
+    assert copied in _paragraphs(book, 1, 1)
+    # A copy by its words has the same joint.
+    assert _copy(book, 1, copied.split()[0], copied.split()[-1]) == copied
+
+
+@pytest.mark.parametrize(
+    ("markup", "copied"),
+    [
+        ("White holds on to the d- and f-pawns firmly.", "d- and f-pawns"),
+        ("White holds on to the d-<b>pawn</b> firmly.", "d-pawn"),
+    ],
+    ids=["suspended", "compound"],
+)
+def test_a_break_after_a_hyphen_is_joined_as_the_markup_has_it(
+    tmp_path: Path, markup: str, copied: str
+) -> None:
+    book = narrow_epub(tmp_path / "narrow.epub", markup)
+    assert _lines(book, 1)[0].endswith("d-")
+    assert copied in _paragraphs(book, 1, 1)
+
+
+def test_a_break_before_a_picture_that_follows_an_ellipsis_is_joined_directly(
+    tmp_path: Path,
+) -> None:
+    picture = '<img src="board.png" alt="B" style="width:1em;height:1em"/>'
+    book = narrow_epub(
+        tmp_path / "narrow.epub", f"Black says that when 2\u2026{picture}\n b5 and then Qd2."
+    )
+    lines = _lines(book, 1)
+    assert lines[0].endswith("\u2026") and lines[1].startswith("[picture")
+    assert "2\u2026[picture 1: bb2db0] b5" in _paragraphs(book, 1, 1)
+
+
+def test_a_break_is_joined_by_the_layouts_rules_where_the_markup_cannot_be_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dash = narrow_epub(tmp_path / "dash.epub", "Black resigns at once\u2014White wins the pawn.")
+    figurine = narrow_epub(
+        tmp_path / "figurine.epub",
+        "Black says that after 21\u2026 <b>\u2657b5</b> 22 Qd2 the knight.",
+    )
+    monkeypatch.setattr(paragraphs, "_markup", unreadable)
+    assert _copy(dash, 1, "once", "White") == "once\u2014 White"
+    assert _copy(figurine, 1, "after", "22") == "after 21\u2026\u2657b5 22"
+
+
+def test_a_lines_mark_decides_its_joint_over_the_rules_for_hyphens_and_figurines() -> None:
+    def joined(first: str, then: str, spaced: bool | None) -> str:
+        return _joined([[Line(first, False), Line(then, False, spaced)]])[0]
+
+    assert joined("once\u2014", "White", False) == "once\u2014White"
+    assert joined("once\u2014", "White", True) == "once\u2014 White"
+    assert joined("once\u2014", "White", None) == "once\u2014 White"
+    assert joined("clear-", "cut", True) == "clear- cut"
+    assert joined("2\u2026", "\u2657b5", True) == "2\u2026 \u2657b5"
+    assert _joined([[Line("once\u2014", False)], [Line("White", False, False)]])[0] == (
+        "once\u2014White"
+    )
+    # A soft hyphen joins directly whatever the mark says.
+    assert joined("inevi\u00ad", "table", True) == "inevitable"
 
 
 def test_a_paragraph_copied_whole_to_the_end_of_a_page_that_ends_with_a_picture_is_refused(
@@ -1294,17 +1392,21 @@ class _Stub:
         self.lettered: set[str] = set()
         self.known = {"abcdef": "Q"}
         self.read = {
-            1: [("If Black plays 33...Kg8 34 [picture 1: abcdef]", True)],
-            2: [("h6 and 35 [picture 1: abcdef] g7#.", False)],
+            1: [Line("If Black plays 33...Kg8 34 [picture 1: abcdef]", True)],
+            2: [Line("h6 and 35 [picture 1: abcdef] g7#.", False)],
         }
 
-    def page(self, number: int) -> list[tuple[str, bool]]:
+    def page(self, number: int) -> list[Line]:
         if number not in self.read:
             raise ValueError(f"no page {number}")
         return self.read[number]
 
     def numbers(self, number: int) -> Numbers:
-        return Numbers({0: 1}, 0, None, {}) if number == 1 else Numbers({}, 0, Continued(1, 1), {})
+        return (
+            Numbers({0: 1}, 0, None, {}, {})
+            if number == 1
+            else Numbers({}, 0, Continued(1, 1), {}, {})
+        )
 
 
 def test_a_copy_may_not_begin_or_end_inside_a_move_that_a_page_break_splits() -> None:
