@@ -10,7 +10,7 @@ from support import born_digital, call_tools, clearscan, png, touching_row, writ
 from typer.testing import CliRunner
 
 from pgnify.cli import app
-from pgnify.coverage import coverage, scope_pages
+from pgnify.coverage import FIGURINE, coverage, scope_pages
 from pgnify.report import OCR_DERIVED, report
 
 PLANS = (
@@ -73,6 +73,53 @@ def test_a_comment_too_short_for_a_stretch_holds_its_words_where_the_book_gives_
     found = coverage(book, [PLANS, "White prepares to double.", ROOKS])
     assert found.omissions == []
     assert (found.shorter_runs, found.shorter_words) == (1, 7)
+
+
+def test_a_comment_of_one_word_holds_its_word_where_the_book_gives_it(tmp_path: Path) -> None:
+    # Twelve players' names, each a comment of its own, with the year after it, which coverage
+    # leaves out: a run of twelve words no stretch holds.
+    names = [
+        "Alekhine", "Nimzovich", "Kasparov", "Karpov", "Spassky", "Tarrasch",
+        "Lasker", "Capablanca", "Botvinnik", "Petrosian", "Smyslov", "Euwe",
+    ]  # fmt: skip
+    text = f"{PLANS}\n" + "\n".join(f"{name} {1900 + at}" for at, name in enumerate(names))
+    book = write_pdf(tmp_path / "names.pdf", [text])
+    found = coverage(book, [PLANS, *names])
+    assert found.omissions == []
+    assert found.held == found.words
+    assert [o.words for o in coverage(book, [PLANS]).omissions] == [12]
+
+
+def test_a_comment_of_one_word_holds_its_word_only_as_many_times_as_the_comments_give_it(
+    tmp_path: Path,
+) -> None:
+    double = "White prepares to double."
+    text = f"{PLANS}\nMate\n{KNIGHTS}\nMate\n{ROOKS}\n{double}\n{RULE}\n{double}"
+    book = write_pdf(tmp_path / "twice.pdf", [text])
+    comments = [PLANS, KNIGHTS, ROOKS, RULE]
+    once = coverage(book, [*comments, "Mate.", double])
+    # The second "Mate" is held by no comment; a comment of two to four words holds each place it
+    # stands.
+    assert once.words - once.held == 1
+    twice = coverage(book, [*comments, "Mate.", "Mate.", double, double])
+    assert twice.held == twice.words
+
+
+def test_a_one_word_sentence_inside_a_longer_comment_holds_nothing_of_its_own(
+    tmp_path: Path,
+) -> None:
+    said = "Excellent! The knight on the rim is dim and pinned."
+    lost = (
+        "After the exchange of queens Excellent players cannot hope to hold the endgame for long."
+    )
+    book = write_pdf(tmp_path / "inside.pdf", [f"{PLANS}\n{said}\n{ROOKS}\n{lost}"])
+    found = coverage(book, [PLANS, said, ROOKS])
+    assert [o.words for o in found.omissions] == [15]
+
+
+def test_a_figurine_before_a_capture_reads_as_its_piece_with_either_capture_sign() -> None:
+    for sign in ("x", "\u00d7"):
+        assert FIGURINE.sub("N", f"[picture 1: aaaaaa] {sign}d5") == f"N{sign}d5"
 
 
 def test_a_hyphen_compares_the_same_with_the_next_word_on_its_line_or_the_next(

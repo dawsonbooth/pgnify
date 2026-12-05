@@ -8,10 +8,12 @@ The book's words are taken in stretches of five, each counted as held only as ma
 comments give it. A passage the book gives twice and the comments once is therefore held at
 neither place, since nothing tells which of the two the comments keep, and both are reported as
 repeated. A comment too short for a stretch holds its words where the book gives them in that
-order. A hyphen compares the same whether the next word follows on its line or not, a picture
-inside a move, a figurine, compares as the piece it stands for, and words with a digit in them
-are left out: numbers tell apart the book's furniture, "Fork 3" from "Fork 4", more than its
-prose.
+order. A comment that is one word, such as a composer's name, holds that word at as many places
+as comments are that word alone, the first the book gives it among words nothing else holds, so
+that a common word cannot hide the omissions around it. A hyphen compares the same whether the
+next word follows on its line or not, a picture inside a move, a figurine, compares as the piece
+it stands for, and words with a digit in them are left out: numbers tell apart the book's
+furniture, "Fork 3" from "Fork 4", more than its prose.
 
 What the comments do not hold is cut into runs at each word they hold. Runs shorter than SHORTEST
 words are counted, not listed: they are mostly headings, captions and labels. A run most of whose
@@ -46,7 +48,7 @@ EXCERPT = (12, 4)
 HYPHEN = re.compile(r"-[ \t]*\n?[ \t]*(?=\w)")
 # A picture inside a move, as a book prints a figurine, read as a piece, so that the move is
 # notation on both sides.
-FIGURINE = re.compile(r"\[picture \d+: [0-9a-f]{6}\]\s?(?=x?[a-h][1-8])")
+FIGURINE = re.compile(r"\[picture \d+: [0-9a-f]{6}\]\s?(?=[x\u00d7]?[a-h][1-8])")
 DIGIT = re.compile(r"\d")
 # A page that ends with a hyphen, and the first word of the next.
 ENDS_WITH_HYPHEN = re.compile(r"(?<=\w)-[ \t]*\n?$")
@@ -140,14 +142,17 @@ def coverage(
     everywhere = Counter(_stretches([word for text in texts for word in words_of(text)]))
     given = Counter(s for block in blocks for s in _stretches([word for word, _ in block]))
     held: Counter[tuple[str, ...]] = Counter()
-    short: set[tuple[str, ...]] = set()
+    short: Counter[tuple[str, ...]] = Counter()
     for comment in comments:
-        held.update(_stretches(words_of(comment)))
+        words = words_of(comment)
+        held.update(_stretches(words))
+        if len(words) == 1:
+            short[tuple(words)] += 1
         for line in comment.split("\n"):
             for passage in passages(line):
                 for sentence in sentences(passage):
                     if 2 <= len(piece := tuple(words_of(sentence))) < SPAN:
-                        short.add(piece)
+                        short[piece] += 1
 
     omissions: list[Omission] = []
     shorter: list[int] = []
@@ -198,14 +203,20 @@ def _stretches(words: list[str]) -> list[tuple[str, ...]]:
     return [tuple(words[i : i + SPAN]) for i in range(len(words) - SPAN + 1)]
 
 
-def _hold_short_comments(plain: list[str], state: list[str], short: set[tuple[str, ...]]) -> None:
+def _hold_short_comments(
+    plain: list[str], state: list[str], short: Counter[tuple[str, ...]]
+) -> None:
     """Mark held the words of each comment too short for a stretch, where the book gives them in
-    that order among words held by nothing else."""
+    that order among words held by nothing else. A piece of one word holds at most as many places as
+    short counts for it, and each place it holds spends one; a longer piece holds every place it
+    stands."""
     for start, end in _runs(state, "missing"):
         index = start
         while index < end:
-            for length in range(SPAN - 1, 1, -1):
-                if index + length <= end and tuple(plain[index : index + length]) in short:
+            for length in range(SPAN - 1, 0, -1):
+                if index + length <= end and short[piece := tuple(plain[index : index + length])]:
+                    if length == 1:
+                        short[piece] -= 1
                     state[index : index + length] = ["held"] * length
                     index += length - 1
                     break
