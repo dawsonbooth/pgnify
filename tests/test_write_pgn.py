@@ -94,3 +94,17 @@ def test_write_pgn_refuses_both_games_and_names(tmp_path: Path) -> None:
         write_pgn(
             path=str(tmp_path / "out.pgn"), games=[ONE_GAME], names=["a"], store=str(tmp_path)
         )
+
+
+def test_write_pgn_keeps_a_backslash_before_a_quote_in_a_tag_value(tmp_path: Path) -> None:
+    title = r"The \"Odd\" Chapter"
+    store, out = tmp_path / "games", tmp_path / "out.pgn"
+    build_pgn(
+        {"headers": {"ChapterName": title}, "moves": move_specs("e4")}, name="a", store=str(store)
+    )
+    result = write_pgn(names=["a"], path=str(out), store=str(store))
+    text = out.read_text()
+    assert result["ok"] is True
+    assert r'[ChapterName "The \\\"Odd\\\" Chapter"]' in text
+    (game,) = read_games(text)
+    assert game.headers["ChapterName"] == title

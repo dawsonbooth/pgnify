@@ -86,6 +86,14 @@ def test_build_pgn_builds_a_text_only_game() -> None:
     assert game.next() is None
 
 
+def test_build_pgn_escapes_a_quote_and_a_backslash_in_a_tag_value() -> None:
+    title = r'The "Odd" Chapter \ Part 2'
+    pgn = build_pgn({"headers": {"ChapterName": title}, "moves": move_specs("e4")})["pgn"]
+    assert r'[ChapterName "The \"Odd\" Chapter \\ Part 2"]' in pgn
+    (game,) = read_games(pgn)
+    assert game.headers["ChapterName"] == title
+
+
 def test_build_pgn_takes_the_result_from_the_headers() -> None:
     result = build_pgn({"headers": {"Result": "1-0"}, "moves": move_specs("e4")})
     (game,) = read_games(result["pgn"])

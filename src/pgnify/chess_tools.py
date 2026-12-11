@@ -2335,8 +2335,25 @@ def _walk(
             yield from _walk(variation, start, f"{path}/v{number}/", ply + index)
 
 
+class _Exporter(chess.pgn.StringExporter):
+    """python-chess's exporter, escaping each backslash and double quote in a tag's value, as
+    the PGN standard requires."""
+
+    def visit_header(self, tagname: str, tagvalue: str) -> None:
+        super().visit_header(tagname, _escaped(tagvalue))
+
+
+def _escaped(value: str) -> str:
+    return value.replace("\\", "\\\\").replace('"', '\\"')
+
+
+def _unescaped(value: str) -> str:
+    """A tag's value as the PGN standard reads it, which python-chess's reader leaves escaped."""
+    return re.sub(r'\\(["\\])', r"\1", value)
+
+
 def _exporter(headers: bool) -> chess.pgn.StringExporter:
-    return chess.pgn.StringExporter(headers=headers, variations=True, comments=True)
+    return _Exporter(headers=headers, variations=True, comments=True)
 
 
 def _spec_lines(
@@ -2500,7 +2517,9 @@ def check_pgn(pgn: str) -> dict[str, Any]:
         try:
             exported = game.accept(_exporter(headers=True))
         except ValueError:  # a FEN tag no board can be set up from: python-chess read its tags
-            exported = "\n".join(f'[{name} "{value}"]' for name, value in game.headers.items())
+            exported = "\n".join(
+                f'[{name} "{_escaped(value)}"]' for name, value in game.headers.items()
+            )
         read.append(exported)
         every = list(nodes(game))
         games.append(
@@ -2610,13 +2629,14 @@ class _ReadGame(chess.pgn.Game):
 
 
 class _Reader(chess.pgn.GameBuilder[_ReadGame]):
-    """python-chess's reader, keeping what _ReadGame keeps, and the errors it meets in the
-    game's errors without logging them."""
+    """python-chess's reader, unescaping each tag's value, keeping what _ReadGame keeps, and the
+    errors it meets in the game's errors without logging them."""
 
     def __init__(self) -> None:
         super().__init__(Game=_ReadGame)
 
     def visit_header(self, tagname: str, tagvalue: str) -> None:
+        tagvalue = _unescaped(tagvalue)
         if tagname == "Result":
             self.game.result_tag = tagvalue
         super().visit_header(tagname, tagvalue)
