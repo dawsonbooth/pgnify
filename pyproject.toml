@@ -17,7 +17,10 @@ classifiers = [
 ]
 requires-python = ">=3.13"
 dependencies = [
-    "chess>=1.11",
+    # Not 2.x: it removes a node's `comment` and `starting_comment` strings, keeping lists named
+    # `comments` and `starting_comments` instead, and removes `chess.pgn.TAG_REGEX` and
+    # `chess.pgn.MOVETEXT_REGEX`. pgnify uses all four.
+    "chess>=1.11,<2",
     "mcp>=2.3,<3",
     # Not 1.x: on MuPDF 1.28.2 it squeezes an EPUB picture sized by a percentage of its height
     # into the space left on its page, and one book keeps only a third of its pictures. MuPDF
