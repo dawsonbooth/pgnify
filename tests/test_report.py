@@ -36,6 +36,10 @@ ROOK_ON_A1 = "6k1/8/8/8/8/8/8/R5K1"
 KNIGHT_ON_B1 = "6k1/8/8/8/8/8/8/1N4K1"
 # White's knight on c2 and Black's on d5, with no kings: a diagram that is no position.
 KNIGHTS_ALONE = "8/8/8/3n4/8/8/2N5/8"
+# White's king is in check from the queen on a7: a position, with White to move. Turned round,
+# the queen still checks White's king and the pawn from a3, now on h6, checks Black's king, so
+# problems() gives opposite_check.
+CHECKS_ONE_WAY = "8/qK6/6P1/8/7N/P1n5/1k6/8"
 
 
 def test_a_sound_game_has_no_finding() -> None:
@@ -684,6 +688,105 @@ def test_a_diagram_read_whose_position_no_game_reaches_is_a_possible_issue(
     assert len(unreached) == 1 and ROOK_ON_A1 in unreached[0]
 
 
+def test_a_doubtful_diagram_belongs_to_the_game_that_starts_from_its_turned_placement(
+    primer: Path, tmp_path: Path
+) -> None:
+    # The reading is as printed, from White's side, and doubts the rook on h8; the book's text
+    # shows the board is printed from Black's side, and the game starts from the placement turned,
+    # the rook on a1.
+    log, picture = _extract_pictures(
+        primer,
+        tmp_path,
+        [
+            ("build_pgn", {"spec": _game(ROOK_ON_A1, "Ra8+"), "name": "rook"}),
+            ("write_pgn", {"names": ["rook"]}),
+        ],
+    )
+    doubts = [{"square": "h8", "piece": "R", "confidence": 0.5, "second": ""}]
+    reading = {**_reading(ROOK_ON_A1[::-1]), "doubts": doubts, "turned_placement": ROOK_ON_A1}
+    _log_reading(log, picture, {"result": reading})
+    reported = report(tmp_path)
+    (output,) = reported["outputs"]
+    (doubtful,) = [f for f in output["findings"] if "read with doubts" in f["what"]]
+    # The doubt is said in the game's orientation.
+    assert doubtful["game"] == 1 and "doubts on a1 (R at 0.5" in doubtful["what"]
+    assert "h8" not in doubtful["what"]
+    files, books = _whats(reported)
+    assert not any("no game in this book" in what or "or reaches" in what for what in files + books)
+
+
+def test_a_doubtful_diagram_from_blacks_side_belongs_to_the_game_leaving_its_doubtful_square_empty(
+    primer: Path, tmp_path: Path
+) -> None:
+    # The board is printed from Black's side, as in the test before; the game leaves the doubted
+    # rook off a1 and marks the square uncertain.
+    spec = {
+        "headers": {"Uncertain": "a1"},
+        "start_fen": "6k1/8/8/8/8/8/8/6K1 w - - 0 1",
+        "moves": move_specs("Kg2"),
+    }
+    log, picture = _extract_pictures(
+        primer,
+        tmp_path,
+        [("build_pgn", {"spec": spec, "name": "one"}), ("write_pgn", {"names": ["one"]})],
+    )
+    doubts = [{"square": "h8", "piece": "R", "confidence": 0.5, "second": ""}]
+    reading = {**_reading(ROOK_ON_A1[::-1]), "doubts": doubts, "turned_placement": ROOK_ON_A1}
+    _log_reading(log, picture, {"result": reading})
+    reported = report(tmp_path, images=True)
+    (output,) = reported["outputs"]
+    (doubtful,) = [f for f in output["findings"] if "read with doubts" in f["what"]]
+    assert doubtful["game"] == 1 and "doubts on a1 (R at 0.5" in doubtful["what"]
+    # The book's picture is shown, found by the turned reading.
+    (shown,) = output["images"]
+    assert shown["game"] == 1 and (tmp_path / shown["book"]).is_file()
+    files, books = _whats(reported)
+    assert not any("no game" in what or "or reaches" in what for what in files + books)
+
+
+def test_a_clean_diagram_from_blacks_side_is_reached_by_the_game_starting_from_its_turned_placement(
+    primer: Path, tmp_path: Path
+) -> None:
+    # The board is printed from Black's side; the reading has no doubts and no problems.
+    log, picture = _extract_pictures(
+        primer,
+        tmp_path,
+        [
+            ("build_pgn", {"spec": _game(ROOK_ON_A1, "Ra8+"), "name": "rook"}),
+            ("write_pgn", {"names": ["rook"]}),
+        ],
+    )
+    reading = {**_reading(ROOK_ON_A1[::-1]), "turned_placement": ROOK_ON_A1}
+    _log_reading(log, picture, {"result": reading})
+    reported = report(tmp_path)
+    files, books = _whats(reported)
+    assert not any("starts from or reaches" in what for what in files + books)
+
+
+def test_a_doubtful_diagram_from_blacks_side_is_said_without_the_problems_of_its_printed_placement(
+    primer: Path, tmp_path: Path
+) -> None:
+    # The placement as printed has the problem opposite_check; turned, it is a position, and the
+    # game starts from it with the doubted knight on h4 left off.
+    printed, turned = CHECKS_ONE_WAY[::-1], CHECKS_ONE_WAY
+    start = "8/qK6/6P1/8/8/P1n5/1k6/8"
+    log, picture = _extract_pictures(
+        primer,
+        tmp_path,
+        [
+            ("build_pgn", {"spec": _game(start, "Kxa7"), "name": "kings"}),
+            ("write_pgn", {"names": ["kings"]}),
+        ],
+    )
+    doubts = [{"square": "a5", "piece": "N", "confidence": 0.5, "second": ""}]
+    reading = {**_reading(printed), "doubts": doubts, "problems": ["opposite_check"]}
+    _log_reading(log, picture, {"result": {**reading, "turned_placement": turned}})
+    (output,) = report(tmp_path)["outputs"]
+    (doubtful,) = [f for f in output["findings"] if "read with doubts" in f["what"]]
+    assert doubtful["game"] == 1 and "doubts on h4" in doubtful["what"]
+    assert "opposite_check" not in doubtful["what"]
+
+
 def test_a_diagram_read_counts_for_the_book_it_was_extracted_from(
     primer: Path, tmp_path: Path
 ) -> None:
@@ -713,6 +816,16 @@ def _kingless_reading() -> dict[str, Any]:
     return {**_reading(KNIGHTS_ALONE), "problems": ["no_white_king", "no_black_king"]}
 
 
+def _kingless_reading_turned() -> dict[str, Any]:
+    """The reading of a board the model calls printed from Black's side, with no letters to settle
+    it: its placement as printed, and KNIGHTS_ALONE as its turned_placement."""
+    return {
+        **_kingless_reading(),
+        "placement": KNIGHTS_ALONE[::-1],
+        "turned_placement": KNIGHTS_ALONE,
+    }
+
+
 @pytest.mark.parametrize(
     "spec",
     [
@@ -720,8 +833,15 @@ def _kingless_reading() -> dict[str, Any]:
         pytest.param({"start_fen": f"{KNIGHTS_ALONE} w - - 0 1"}, id="in-a-fen-tag"),
     ],
 )
+@pytest.mark.parametrize(
+    "reading",
+    [
+        pytest.param(_kingless_reading(), id="as-printed"),
+        pytest.param(_kingless_reading_turned(), id="turned"),
+    ],
+)
 def test_a_diagram_that_is_no_position_as_the_reader_read_it_is_a_representation_limitation(
-    primer: Path, tmp_path: Path, spec: dict[str, Any]
+    primer: Path, tmp_path: Path, spec: dict[str, Any], reading: dict[str, Any]
 ) -> None:
     log, picture = _extract_pictures(
         primer,
@@ -731,7 +851,7 @@ def test_a_diagram_that_is_no_position_as_the_reader_read_it_is_a_representation
             ("write_pgn", {"names": ["knights"]}),
         ],
     )
-    _log_reading(log, picture, {"result": _kingless_reading()})
+    _log_reading(log, picture, {"result": reading})
     reported = report(tmp_path)
     (output,) = reported["outputs"]
     assert not any(finding["kind"] == "problem" for finding in output["findings"])
@@ -966,6 +1086,29 @@ def test_a_board_found_on_a_page_is_named_by_its_page_where_it_was_read_with_dou
     assert doubtful["what"].startswith(f"board 1 found on page {EXERCISES_PAGE} was read with")
     assert doubtful["game"] == 1
     assert reported["books"][0]["read"]["diagrams read"] == 1
+
+
+def test_a_board_on_a_page_from_blacks_side_belongs_to_the_game_starting_from_its_turned_placement(
+    primer: Path, tmp_path: Path
+) -> None:
+    spec = {"start_fen": f"{ROOK_ON_A1} w - - 0 1", "moves": move_specs("Ra8+")}
+    log, _ = _extract_pictures(
+        primer,
+        tmp_path,
+        [("build_pgn", {"spec": spec, "name": "one"}), ("write_pgn", {"names": ["one"]})],
+    )
+    doubts = [{"square": "h8", "piece": "R", "confidence": 0.5, "second": "r"}]
+    board = {
+        **_found(ROOK_ON_A1[::-1], [40, 60, 200, 220], doubts),
+        "turned_placement": ROOK_ON_A1,
+    }
+    _log_found(log, EXERCISES_PAGE, [board])
+    reported = report(tmp_path)
+    (output,) = reported["outputs"]
+    (doubtful,) = [f for f in output["findings"] if "read with doubts" in f["what"]]
+    assert doubtful["game"] == 1 and "doubts on a1 (R at 0.5" in doubtful["what"]
+    files, books = _whats(reported)
+    assert not any("no game in this book" in what or "or reaches" in what for what in files + books)
 
 
 def test_a_picture_on_which_a_board_was_found_on_its_page_counts_as_read(

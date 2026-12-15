@@ -51,14 +51,15 @@ FRAME = 1 / 32
 # Points around a board within which a line of text is part of its diagram, such as the
 # coordinates a chess font sets against the board.
 TOUCH = 2.0
-# The orientation model's score from which its call is doubted: the file letters under the board
-# are read, and where they do not decide, the score is reported. On the boards of one book
-# printed from White's side its scores ran from 0 to 0.68, a dozen of them to 0.3 or more; the
-# boards it turned wrongly, in two books, scored 0.70 to 0.84.
-ORIENTATION_DOUBT = 0.3
+# The orientation model's score from which the file letters under a board are read. The model
+# calls a board printed from Black's side where its score is above 0.7, and is sometimes wrong, so
+# its call is followed only where the letters agree, and a board it does not call so may still
+# show Black's side by its letters. Below this score the letters are not read: they cost a
+# Tesseract run for each of the eight files.
+LETTERS_READ_FROM = 0.3
 # How many more of the files' letters under a board must read in one order than in the other to
-# overrule the model: noise, such as a caption, reached 2 on 4 of 117 boards without letters;
-# boards with printed letters read 3 or more.
+# settle the side a board is printed from: noise, such as a caption, reached 2 on 4 of 117 boards
+# without letters; boards with printed letters read 3 or more.
 LETTERS_DECIDE = 3
 # The height of the strip under a board in which its file letters stand, in its widths.
 LETTERS_STRIP = 0.12
@@ -84,32 +85,37 @@ drawn in: a square, two parallel lines a board apart, or a line a board long. Th
 each place found, and a place where it reads no board is dropped. A board printed without a
 frame, or only in part, is not looked for, so finding none does not show that the page has none.
 
-Returns, for a picture: ok; placement, the first field of a FEN, from White's side even when the
-picture shows the board from Black's; flipped, whether it does, as the orientation model says,
-checked against the file letters printed under the board where the model is unsure;
-orientation_doubt, the model's raw score for Black's side, which it calls above 0.7, when the
-score is 0.3 or more and the letters did not settle it, null otherwise; board, where the board
-was found, as [x0, y0, x1, y1] in the picture's pixels, with or without a box; doubts, each
-square read with a confidence below 0.9, with the piece read there ("" for none), the
-confidence, from 0 to 1, and the second choice; and problems, why the placement cannot be a
-legal position with either side to move, such as a missing king or a pawn on the first or last
-rank, empty when there is none. When it reads no board, ok is false and reason says why.
+Returns, for a picture: ok; placement, the first field of a FEN, read as if printed from White's
+side, or turned 180 degrees where the file letters printed under the board show Black's side;
+flipped, whether placement's a8 corner lies in the lower half of the board in the picture: true
+where the letters turned placement or where the picture is stored upside down, and placement needs
+no turning in either case; orientation_doubt, null unless the orientation model calls the board
+printed from Black's side (a score above 0.7) and no file letters settle it, and then that score:
+the model is wrong on some boards printed from White's side, so its call alone does not turn
+placement; turned_placement, null unless orientation_doubt is given, and then placement turned 180
+degrees, for use where the book's text or moves show the board is printed from Black's side; board,
+where the board was found, as [x0, y0, x1, y1] in the picture's pixels, with or without a box;
+doubts, each square read with a confidence below 0.9, with the piece read there ("" for none), the
+confidence, from 0 to 1, and the second choice; and problems, why the placement cannot be a legal
+position with either side to move, such as a missing king or a pawn on the first or last rank,
+empty when there is none. doubts and problems describe placement, not turned_placement. When it
+reads no board, ok is false and reason says why.
 
 Returns, for a page: page; its section; path, width and height, the page's picture, from which
-image_path and box read a board again; boards, from the top of the page down, left to right
-where they stand side by side, each with box, where it is on the page in points, as doc_page
-takes a box to show it close up; found_by, the frame the search found it by; the reading, as for
-a picture, its board in the page picture's pixels; other_readings, any other placement read for
-the same board from another place the search found, a sign of doubt; and text, the lines beside
-the board within a third of its side, by side (above, left, right, below) as the page is shown,
-each with its gap from the board and its box, in points: a line between two boards is beside
-both. text_source says where the text comes from: the page's text layer, or, on a page without
-one, Tesseract's reading of the strips beside each board, a machine reading that cuts a line
-where a strip ends; or why there is none, such as Tesseract missing. unread lists, in points,
-places that look like a board but were not read as one, each with why: a square frame of a
-board's size in which the reader read no board, a diagram it cannot read or no diagram; a board
-on which it read no piece, such as a scheme of lines on an empty board; and a board on which it
-doubted every square, such as a table ruled in squares."""
+image_path and box read a board again; boards, from the top of the page down, left to right where
+they stand side by side, each with box, where it is on the page in points, as doc_page takes a box
+to show it close up; found_by, the frame the search found it by; the reading, as for a picture, its
+board in the page picture's pixels; other_readings, any other placement read for the same board
+from another place the search found, a sign of doubt, each turned as placement is where the letters
+turn it; and text, the lines beside the board within a third of its side, by side (above, left,
+right, below) as the page is shown, each with its gap from the board and its box, in points: a line
+between two boards is beside both. text_source says where the text comes from: the page's text
+layer, or, on a page without one, Tesseract's reading of the strips beside each board, a machine
+reading that cuts a line where a strip ends; or why there is none, such as Tesseract missing.
+unread lists, in points, places that look like a board but were not read as one, each with why: a
+square frame of a board's size in which the reader read no board, a diagram it cannot read or no
+diagram; a board on which it read no piece, such as a scheme of lines on an empty board; and a
+board on which it doubted every square, such as a table ruled in squares."""
 
 
 def missing() -> str | None:
@@ -145,10 +151,14 @@ def read_page(path: str, number: int, out_dir: str) -> dict[str, Any]:
     it, as READ_DIAGRAM says. out_dir is where the page's picture is saved, as doc_page saves
     it."""
     [(shown, boards, unread)] = _found(path, [number], out_dir)
-    # other_readings, the placements read from other places, stay as the reader gave them.
-    oriented = [
-        {**board, "reading": _oriented(board["reading"], Path(shown["path"]))} for board in boards
-    ]
+    oriented: list[dict[str, Any]] = []
+    for board in boards:
+        reading = _oriented(board["reading"], Path(shown["path"]))
+        # other_readings are as printed, like the board's own reading before _oriented, so they
+        # are turned with it where the letters turn it.
+        turn = reading["flipped"] != board["reading"]["flipped"]
+        others = [other[::-1] if turn else other for other in board["other_readings"]]
+        oriented.append({**board, "reading": reading, "other_readings": others})
     with pymupdf.open(path) as doc:
         page = doc[number - 1]
         source, texts = _texts(page, [board["box"] for board in boards])
@@ -398,8 +408,10 @@ atexit.register(_discard)
 
 
 def _reading(reading: dict[str, Any]) -> dict[str, Any]:
-    """A board's reading as read_diagram gives it."""
-    return {
+    """A board's reading as printed: where the orientation model called the board printed from
+    Black's side, the reader turned the reading round, and it is turned back here. The model's
+    call and score are kept for _oriented."""
+    read = {
         "placement": reading["placement"],
         "flipped": reading["flipped"],
         "board": [round(value) for value in reading["board"]],
@@ -414,25 +426,42 @@ def _reading(reading: dict[str, Any]) -> dict[str, Any]:
             if confidence < DOUBT_BELOW
         ],
         "problems": problems(reading["placement"]),
-        "orientation_doubt": (
-            reading["orientation"] if reading["orientation"] >= ORIENTATION_DOUBT else None
-        ),
+        "orientation": reading["orientation"],
+        "turned": reading["turned"],
     }
+    return _turned(read) if reading["turned"] else read
 
 
 def _oriented(reading: dict[str, Any], picture: Path) -> dict[str, Any]:
-    """The reading with its orientation checked against the file letters printed under the board,
-    where the model's score is 0.3 or more: where they read in an order that disagrees with its
-    call by LETTERS_DECIDE or more, either call, to White's side or to Black's, is turned round,
-    and where they agree the doubt is cleared. Otherwise the reading stands, with its doubt."""
-    if reading["orientation_doubt"] is None:
+    """The reading with its orientation settled by the file letters printed under the board, read
+    where the model's score is LETTERS_READ_FROM or more: where at least LETTERS_DECIDE more of
+    them read in one order than the other, the reading takes the side they show, turned round if
+    need be. Where they do not decide, the board stays as printed, and if the model called it
+    printed from Black's side, orientation_doubt gives the model's score and turned_placement the
+    placement turned round."""
+    score, called = reading["orientation"], reading["turned"]
+    reading = {
+        **{key: value for key, value in reading.items() if key not in ("orientation", "turned")},
+        "orientation_doubt": None,
+        "turned_placement": None,
+    }
+    if score < LETTERS_READ_FROM:
         return reading
     votes = _letters(picture, reading["board"])
-    if votes is None or abs(votes) < LETTERS_DECIDE:
-        return reading
-    reading = {**reading, "orientation_doubt": None}
-    if (votes < 0) == reading["flipped"]:
-        return reading
+    if votes is not None and abs(votes) >= LETTERS_DECIDE:
+        return reading if (votes < 0) == reading["flipped"] else _turned(reading)
+    if called:
+        return {
+            **reading,
+            "orientation_doubt": score,
+            "turned_placement": reading["placement"][::-1],
+        }
+    return reading
+
+
+def _turned(reading: dict[str, Any]) -> dict[str, Any]:
+    """The reading with its board turned 180 degrees: its placement, the squares of its doubts, its
+    problems, and flipped."""
     placement = reading["placement"][::-1]
     return {
         **reading,

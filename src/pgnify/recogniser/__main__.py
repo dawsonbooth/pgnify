@@ -6,17 +6,19 @@ corners, from which it warps the board to a square; which of four quarter turns 
 board is in; the piece on each of its 64 squares; and whether the board is printed from Black's
 side. This calls upstream's get_fen, from the copy of its reading code in chess_diagram_to_fen/,
 with its release 1.0 weights, and also returns what get_fen leaves out: how sure the position
-model is of each square and its second choice, where the board is in the picture, and whether
-the picture shows the board from Black's side, and the orientation model's score for it:
-upstream calls a board printed from Black's side where the score is above 0.7.
+model is of each square and its second choice, where the board is in the picture, whether the
+placement's a8 corner lies in the lower half of the board in the picture, and the orientation
+model's score for Black's side: upstream calls a board printed from Black's side where the score
+is above 0.7.
 
 It reads one request a line on stdin, {"picture": PATH}, or {"picture": PATH, "box": [x0, y0,
 x1, y1]} to read only that part of the picture, in its pixels, cut to its edges. For each, in
-order, it writes one line of JSON to stdout: the placement, from White's side; the board's box
-in the whole picture; whether the board is printed from Black's side; the orientation model's
-score; and for each square from a1 to h8, the piece it holds in FEN's letters ("" for none), how
-sure the model is, and its second choice. A picture in which it reads no board gives
-{"failure": REASON}.
+order, it writes one line of JSON to stdout: the placement, turned round where the orientation
+model calls the board printed from Black's side; the board's box in the whole picture; whether
+the placement's a8 corner lies in the lower half of the board in the picture; whether the
+orientation model calls the board printed from Black's side, and its score; and for each square
+from a1 to h8, the piece it holds in FEN's letters ("" for none), how sure the model is, and its
+second choice. A picture in which it reads no board gives {"failure": REASON}.
 
 {"picture": PATH, "find": true} asks for the places on a page's picture where a board may be,
 as frames.py finds them, each read as a box is, but for a place a board read before it covers:
@@ -156,8 +158,8 @@ def read(picture, models) -> dict:
     squares = []
     for square in range(64):
         rank, file = divmod(square, 8)
-        # The square's row and column in the board as read, from its top left; get_fen
-        # turned round the reading of a board printed from Black's side.
+        # The square's row and column in the board as read, from its top left. get_fen turns
+        # the reading round where its orientation model calls the board printed from Black's side.
         row, column = (rank, 7 - file) if turned else (7 - rank, file)
         squares.append(_square(result.scores[row * 8 + column]))
     placement = _placement(squares)
@@ -168,6 +170,7 @@ def read(picture, models) -> dict:
         "squares": squares,
         "board": board,
         "flipped": flipped,
+        "turned": turned,
         "orientation": round(scores[-1], 3),
     }
 
@@ -208,15 +211,16 @@ def _placement(squares: list[list]) -> str:
 
 
 def _board(result, turned: bool):
-    """The board's box in the picture, and whether the board is printed from Black's
-    side: whether its a8 corner is below the board's middle.
+    """The board's box in the picture, and flipped: whether the a8 corner of get_fen's
+    placement lies in the lower half of the board in the picture.
 
     The warp sends the four corners it is given to the warped board's top left, top
     right, bottom right and bottom left. get_fen turns the warped board clockwise by
     the quarter turns its rotation model finds, reads it, and turns the reading round,
-    a1 for h8, if the board is printed from Black's side. (Upstream's corner sort hands the
-    warp the bottom left corner first, so an upright board is warped a quarter turn
-    clockwise and the rotation model finds three quarter turns more.)
+    a1 for h8, where its orientation model calls the board printed from Black's side.
+    (Upstream's corner sort hands the warp the bottom left corner first, so an upright
+    board is warped a quarter turn clockwise and the rotation model finds three quarter
+    turns more.)
     """
     corners = result.corners_px.tolist()
     xs, ys = [x for x, _ in corners], [y for _, y in corners]
@@ -225,7 +229,7 @@ def _board(result, turned: bool):
     # right where get_fen turned the reading round.
     a8 = corners[(2 - turns) % 4] if turned else corners[-turns % 4]
     # A board a quarter turn round in the picture has a8 at its top right or bottom
-    # left, which `flipped` cannot say; it is counted from Black's side if a8 is below.
+    # left, which `flipped` cannot say; it is true where a8 is at the bottom left.
     flipped = a8[1] > sum(ys) / 4
     return [min(xs), min(ys), max(xs), max(ys)], flipped
 

@@ -7,11 +7,13 @@ import sys
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Any
 
 import chess
 import chess.svg
 import pymupdf
 import pytest
+from PIL import Image
 from support import (
     EXERCISES,
     FORK,
@@ -183,6 +185,75 @@ def test_settle_keeps_one_reading_of_each_board_the_one_with_fewest_doubts() -> 
     assert board["reading"]["placement"] == "8/8/8/8/8/8/8/K5k1"
     assert board["other_readings"] == ["8/8/8/8/8/8/8/K6k"]
     assert unread == []
+
+
+# A board the model takes for one printed from Black's side, with a score of 0.76, though it is
+# printed from White's; turned round it is not a position, since both kings are in check.
+CALLED = "8/qK6/6P1/8/7N/P1n5/1k6/8"
+
+
+def _raw(
+    placement: str, turned: bool, orientation: float, doubt: int | None = None
+) -> dict[str, Any]:
+    """The reader's answer for a board: placement as the reader gives it, which is turned round
+    where turned, since the reader turns a board the orientation model calls printed from Black's
+    side; turned, that call, and orientation, the model's score; and the square at index doubt, if
+    any, read with a confidence of 0.5."""
+    squares = [["", 1.0, ""] for _ in range(64)]
+    if doubt is not None:
+        squares[doubt] = ["", 0.5, "P"]
+    return {
+        "placement": placement,
+        "squares": squares,
+        "board": [0.0, 0.0, 100.0, 100.0],
+        "flipped": turned,
+        "turned": turned,
+        "orientation": orientation,
+    }
+
+
+def test_a_board_the_model_turned_is_read_as_printed_with_its_doubts_and_problems() -> None:
+    # The reader gave CALLED turned, a1 doubtful; the board as printed is CALLED, the doubt on h8.
+    reading = diagram_tools._reading(_raw(CALLED[::-1], True, 0.76, doubt=0))
+    assert (reading["placement"], reading["flipped"]) == (CALLED, False)
+    assert [doubt["square"] for doubt in reading["doubts"]] == ["h8"]
+    assert reading["problems"] == []
+    assert reading["orientation"] == 0.76 and reading["turned"] is True
+    kept = diagram_tools._reading(_raw(CALLED, False, 0.1, doubt=0))
+    assert (kept["placement"], kept["flipped"]) == (CALLED, False)
+    assert [doubt["square"] for doubt in kept["doubts"]] == ["a1"]
+
+
+@pytest.mark.parametrize(("votes", "turned"), [(0, False), (-8, True)])
+def test_a_pages_other_readings_are_as_printed_and_turn_with_the_board_where_the_letters_do(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, votes: int, turned: bool
+) -> None:
+    other = "8/8/8/8/8/8/8/K6k"
+    places = [
+        {"box": [0, 0, 100, 100], "found_by": "square", "edge": 1.0, "reading": reading}
+        for reading in (
+            diagram_tools._reading(_raw(CALLED[::-1], True, 0.76)),
+            # The same board read from another place, where the model calls it from White's side:
+            # the same placement as printed.
+            diagram_tools._reading(_raw(CALLED, False, 0.2)),
+            diagram_tools._reading(_raw(other[::-1], True, 0.8, doubt=1)),
+        )
+    ]
+    boards = [
+        {**board, "box": pymupdf.Rect(board["reading"]["board"])} for board in settle(places)[0]
+    ]
+    assert [board["other_readings"] for board in boards] == [[other]]
+    doc = pymupdf.open()
+    doc.new_page().insert_text((72, 700), "A caption.")
+    doc.save(tmp_path / "book.pdf")
+    shown = {"page": 1, "section": None, "path": "page.png", "width": 612, "height": 792}
+    monkeypatch.setattr(diagram_tools, "_found", lambda *_: [(shown, boards, [])])
+    monkeypatch.setattr(diagram_tools, "_letters", lambda *_: votes)
+    [board] = read_page(str(tmp_path / "book.pdf"), 1, str(tmp_path))["boards"]
+    assert board["placement"] == (CALLED[::-1] if turned else CALLED)
+    assert board["other_readings"] == [other[::-1] if turned else other]
+    assert board["orientation_doubt"] == (None if turned else 0.76)
+    assert board["turned_placement"] == (None if turned else CALLED[::-1])
 
 
 def test_settle_lists_a_square_frame_the_reader_read_no_board_in_unless_a_board_fills_it() -> None:
@@ -525,22 +596,80 @@ def test_read_diagram_takes_the_side_a_board_is_printed_from_by_the_letters_unde
     assert reading["placement"] == MISREAD
     assert reading["flipped"] is False
     assert reading["orientation_doubt"] is None
+    assert reading["turned_placement"] is None
 
 
 @pytest.mark.live
-def test_read_diagram_reports_the_orientation_doubtful_where_no_letters_settle_it(
+def test_read_diagram_leaves_a_board_as_printed_where_no_letters_settle_it_and_gives_the_doubt(
     tmp_path: Path,
 ) -> None:
     misread, doubted, clear = (tmp_path / name for name in ("misread.png", "doubted.png", "a.png"))
     _printed(MISREAD, misread, coordinates=False)
     _printed(DOUBTED, doubted, coordinates=False)
     _printed(SKEWER.split()[0], clear, coordinates=False)
-    # The net's call stands, with its score: here a wrong one, which only the letters correct.
+    # The model calls the board printed from Black's side and no letters settle it: it stays as
+    # printed, with the model's score and the placement turned.
     reading = read_diagram(str(misread))
-    assert reading["flipped"] is True
+    assert (reading["placement"], reading["flipped"]) == (MISREAD, False)
     assert reading["orientation_doubt"] == pytest.approx(0.79, abs=0.05)
-    assert read_diagram(str(doubted))["orientation_doubt"] == pytest.approx(0.37, abs=0.05)
-    assert read_diagram(str(clear))["orientation_doubt"] is None
+    assert reading["turned_placement"] == MISREAD[::-1]
+    assert reading["problems"] == problems(MISREAD)
+    # A board the model is unsure of but calls from White's side is left as it is, with no doubt.
+    reading = read_diagram(str(doubted))
+    assert (reading["placement"], reading["flipped"]) == (DOUBTED, False)
+    assert reading["orientation_doubt"] is None and reading["turned_placement"] is None
+    reading = read_diagram(str(clear))
+    assert reading["orientation_doubt"] is None and reading["turned_placement"] is None
+
+
+@pytest.mark.live
+@pytest.mark.parametrize("degrees", [90, 180, 270])
+def test_a_picture_stored_turned_reads_right_with_no_doubt(tmp_path: Path, degrees: int) -> None:
+    upright, turned = tmp_path / "upright.png", tmp_path / "turned.png"
+    _printed(SKEWER.split()[0], upright, coordinates=False)
+    with Image.open(upright) as picture:
+        picture.rotate(degrees, expand=True).save(turned)
+    reading = read_diagram(str(turned))
+    assert reading["placement"] == SKEWER.split()[0]
+    assert reading["orientation_doubt"] is None and reading["turned_placement"] is None
+    assert reading["problems"] == []
+
+
+@pytest.mark.live
+@pytest.mark.parametrize("degrees", [90, 180, 270])
+def test_a_board_the_model_calls_from_blacks_side_stays_as_printed_in_a_picture_stored_turned(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, degrees: int
+) -> None:
+    upright, turned = tmp_path / "upright.png", tmp_path / "turned.png"
+    _printed(CALLED, upright, coordinates=False)
+    with Image.open(upright) as picture:
+        picture.rotate(degrees, expand=True).save(turned)
+    _letters_read(monkeypatch, "xxxxxxxx")
+    reading = read_diagram(str(turned))
+    assert reading["placement"] == CALLED
+    assert reading["orientation_doubt"] == pytest.approx(0.76, abs=0.1)
+    assert reading["turned_placement"] == CALLED[::-1]
+    assert reading["problems"] == []
+
+
+@pytest.mark.live
+def test_the_problems_of_a_board_the_model_calls_from_blacks_side_are_those_of_the_placement_given(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    picture = tmp_path / "board.png"
+    _printed(CALLED, picture, coordinates=False)
+    _letters_read(monkeypatch, "xxxxxxxx")
+    reading = read_diagram(str(picture))
+    assert (reading["placement"], reading["flipped"]) == (CALLED, False)
+    assert reading["orientation_doubt"] == pytest.approx(0.76, abs=0.05)
+    assert reading["turned_placement"] == CALLED[::-1]
+    assert reading["problems"] == []
+    # Where the letters show Black's side the board is turned, and its problems with it.
+    _letters_read(monkeypatch, "hgfedcba")
+    reading = read_diagram(str(picture))
+    assert (reading["placement"], reading["flipped"]) == (CALLED[::-1], True)
+    assert reading["orientation_doubt"] is None and reading["turned_placement"] is None
+    assert reading["problems"] == ["opposite_check"]
 
 
 def _letters_read(monkeypatch: pytest.MonkeyPatch, letters: str) -> list[str]:
@@ -559,20 +688,27 @@ def _letters_read(monkeypatch: pytest.MonkeyPatch, letters: str) -> list[str]:
 
 @pytest.mark.live
 @pytest.mark.parametrize(
-    ("letters", "turned"),
-    [("abcdefgh", True), ("abcxxxxx", True), ("abxxxxxx", False), ("hgfedcba", False)],
+    ("letters", "turned", "settled"),
+    [
+        ("abcdefgh", False, True),
+        ("abcxxxxx", False, True),
+        ("abxxxxxx", False, False),
+        ("hgfedcba", True, True),
+    ],
 )
-def test_the_letters_turn_a_board_the_model_calls_from_blacks_side_only_by_a_margin_of_three(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, letters: str, turned: bool
+def test_the_letters_settle_a_board_the_model_calls_from_blacks_side_only_by_a_margin_of_three(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, letters: str, turned: bool, settled: bool
 ) -> None:
     picture = tmp_path / "board.png"
     _printed(MISREAD, picture, coordinates=False)
     _letters_read(monkeypatch, letters)
     reading = read_diagram(str(picture))
-    assert reading["placement"] == (MISREAD if turned else MISREAD[::-1])
-    assert reading["flipped"] is not turned
-    expected = None if turned or letters == "hgfedcba" else pytest.approx(0.79, abs=0.05)
-    assert reading["orientation_doubt"] == expected
+    assert reading["placement"] == (MISREAD[::-1] if turned else MISREAD)
+    assert reading["flipped"] is turned
+    # Short of a margin of three the board stays as printed, with the model's score and the
+    # placement turned.
+    assert reading["orientation_doubt"] == (None if settled else pytest.approx(0.79, abs=0.05))
+    assert reading["turned_placement"] == (None if settled else MISREAD[::-1])
 
 
 @pytest.mark.live
@@ -585,10 +721,11 @@ def test_the_letters_turn_a_board_the_model_calls_from_whites_side_and_problems_
     agreed = read_diagram(str(picture))
     assert (agreed["placement"], agreed["flipped"]) == (UNSURE, False)
     assert agreed["orientation_doubt"] is None and agreed["problems"] == []
+    assert agreed["turned_placement"] is None
     _letters_read(monkeypatch, "hgfedcba")
     turned = read_diagram(str(picture))
     assert (turned["placement"], turned["flipped"]) == (UNSURE[::-1], True)
-    assert turned["orientation_doubt"] is None
+    assert turned["orientation_doubt"] is None and turned["turned_placement"] is None
     assert turned["problems"] == problems(UNSURE[::-1]) == ["opposite_check"]
 
 
@@ -612,6 +749,25 @@ def test_the_letters_turn_the_squares_of_a_doubt_with_the_board(
 
 
 @pytest.mark.live
+def test_a_board_left_as_printed_keeps_its_doubts_and_problems_with_the_placement_given(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    picture = tmp_path / "board.png"
+    svg = chess.svg.board(chess.Board(f"{MISREAD} w - - 0 1"), size=400, coordinates=False)
+    with pymupdf.open("svg", svg.encode()) as doc:
+        pixels = doc[0].get_pixmap()
+    # Grey over most of the rook on f6, which the reader then doubts.
+    pixels.set_rect(pymupdf.IRect(260, 108, 290, 145), (140, 140, 140))
+    pixels.save(str(picture))
+    _letters_read(monkeypatch, "xxxxxxxx")
+    reading = read_diagram(str(picture))
+    assert reading["flipped"] is False
+    assert reading["turned_placement"] == reading["placement"][::-1]
+    assert [doubt["square"] for doubt in reading["doubts"]] == ["f6"]
+    assert reading["problems"] == problems(reading["placement"])
+
+
+@pytest.mark.live
 def test_the_letters_are_not_read_where_the_model_is_sure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -624,11 +780,9 @@ def test_the_letters_are_not_read_where_the_model_is_sure(
     assert asked == []
 
 
-def _page(
-    folder: Path, placement: str, under: str, letters: bool = False, above: bool = False
-) -> Path:
-    """A one-page PDF of a framed board of the placement, with the text under it: its file
-    letters, if letters, one to a file, or a caption; and the letters above it, if above."""
+def _page(folder: Path, placement: str, under: str, letters: str = "", above: bool = False) -> Path:
+    """A one-page PDF of a framed board of the placement, with the text under it: the file
+    letters given, one to a file, or else a caption; and the letters a to h above it, if above."""
     picture = folder / "board.png"
     _printed(placement, picture, coordinates=False)
     doc = pymupdf.open()
@@ -641,7 +795,7 @@ def _page(
         if above:
             page.insert_text((x, box.y0 - 8), letter, fontsize=11)
         if letters:
-            page.insert_text((x, box.y1 + 16), letter, fontsize=11)
+            page.insert_text((x, box.y1 + 16), letters[index], fontsize=11)
     if not letters:
         page.insert_text((110, box.y1 + 20), under, fontsize=12)
     path = folder / "page.pdf"
@@ -654,30 +808,33 @@ def _page(
 def test_read_page_takes_the_side_a_board_is_printed_from_by_the_letters_under_it(
     tmp_path: Path,
 ) -> None:
-    path = _page(tmp_path, MISREAD, "", letters=True)
+    path = _page(tmp_path, MISREAD, "", letters="abcdefgh")
     [board] = read_page(str(path), 1, str(tmp_path / "shown"))["boards"]
     assert (board["placement"], board["flipped"], board["orientation_doubt"]) == (
         MISREAD,
         False,
         None,
     )
+    assert board["turned_placement"] is None
 
 
 @pytest.mark.live
 @needs_tesseract
-def test_read_page_leaves_a_board_as_it_was_read_where_a_caption_stands_under_it(
+def test_read_page_leaves_a_board_as_printed_where_a_caption_stands_under_it(
     tmp_path: Path,
 ) -> None:
     caption = "TEST 136. Black to play."
     sure = _page(tmp_path, SKEWER.split()[0], caption)
     [board] = read_page(str(sure), 1, str(tmp_path / "shown"))["boards"]
     assert (board["placement"], board["flipped"]) == (SKEWER.split()[0], False)
-    assert board["orientation_doubt"] is None
-    # Where the model is unsure the caption is read, and decides nothing.
+    assert board["orientation_doubt"] is None and board["turned_placement"] is None
+    # Where the model calls the board printed from Black's side the caption is read, and decides
+    # nothing.
     unsure = _page(tmp_path, MISREAD, caption)
     [board] = read_page(str(unsure), 1, str(tmp_path / "shown"))["boards"]
-    assert (board["placement"], board["flipped"]) == (MISREAD[::-1], True)
+    assert (board["placement"], board["flipped"]) == (MISREAD, False)
     assert board["orientation_doubt"] == pytest.approx(0.79, abs=0.05)
+    assert board["turned_placement"] == MISREAD[::-1]
 
 
 @pytest.mark.live
@@ -687,5 +844,15 @@ def test_the_letters_above_a_board_do_not_decide_the_side_it_is_printed_from(
 ) -> None:
     path = _page(tmp_path, MISREAD, "", above=True)
     [board] = read_page(str(path), 1, str(tmp_path / "shown"))["boards"]
-    assert (board["placement"], board["flipped"]) == (MISREAD[::-1], True)
+    assert (board["placement"], board["flipped"]) == (MISREAD, False)
     assert board["orientation_doubt"] == pytest.approx(0.79, abs=0.05)
+    assert board["turned_placement"] == MISREAD[::-1]
+
+
+@pytest.mark.live
+@needs_tesseract
+def test_read_page_turns_a_board_whose_letters_show_blacks_side(tmp_path: Path) -> None:
+    path = _page(tmp_path, MISREAD, "", letters="hgfedcba")
+    [board] = read_page(str(path), 1, str(tmp_path / "shown"))["boards"]
+    assert (board["placement"], board["flipped"]) == (MISREAD[::-1], True)
+    assert board["orientation_doubt"] is None and board["turned_placement"] is None

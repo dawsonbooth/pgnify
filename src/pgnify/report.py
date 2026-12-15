@@ -656,9 +656,9 @@ def _diagram_tag(
     headers: chess.pgn.Headers, index: int, readings: list[dict[str, Any]] | None
 ) -> list[Finding]:
     """What a game's Diagram tag holds: a diagram that is no position, a representation
-    limitation where the diagram reader read a picture of the book as its placement, and
-    otherwise a possible issue, since nothing shows that the book prints it so; else a fault of
-    the tag. readings None means no log to look in."""
+    limitation where the diagram reader gave it as the placement or turned_placement of a
+    picture of the book, and otherwise a possible issue, since nothing shows that the book
+    prints it so; else a fault of the tag. readings None means no log to look in."""
     if "Diagram" not in headers:
         return []
     placement = headers["Diagram"]
@@ -677,7 +677,7 @@ def _diagram_tag(
         return [
             Finding(
                 "limitation",
-                f"its Diagram tag keeps {picture}'s diagram, as the diagram reader read it, which "
+                f"its Diagram tag keeps {picture}'s diagram, as the diagram reader gave it, which "
                 f"is no position ({', '.join(faults)}): no game can start from it, so PGN "
                 "readers show the game without it",
                 index,
@@ -697,9 +697,9 @@ def _diagram_tag(
 def _backed_fen(
     headers: chess.pgn.Headers, index: int, readings: list[dict[str, Any]] | None
 ) -> Finding | None:
-    """A representation limitation, if the game's FEN tag is no position but keeps a diagram as
-    the diagram reader read a picture of the book. A FEN tag that no reading backs stays the
-    verified problem check_pgn finds."""
+    """A representation limitation, if the game's FEN tag is no position but keeps the placement
+    or turned_placement the diagram reader gave for a picture of the book. A FEN tag that no
+    reading backs stays the verified problem check_pgn finds."""
     placement = _start(headers)
     if placement == INITIAL or not _readable(placement) or not (faults := problems(placement)):
         return None
@@ -707,7 +707,7 @@ def _backed_fen(
         return None
     return Finding(
         "limitation",
-        f"its FEN tag keeps {picture}'s diagram, as the diagram reader read it, which is no "
+        f"its FEN tag keeps {picture}'s diagram, as the diagram reader gave it, which is no "
         f"position ({', '.join(faults)}): PGN readers that need a legal position will not open "
         "the game, which a Diagram tag in place of SetUp and FEN avoids",
         index,
@@ -715,9 +715,11 @@ def _backed_fen(
 
 
 def _picture_read_as(placement: str, readings: list[dict[str, Any]] | None) -> str | None:
-    """The picture of the book that the diagram reader read as the placement, if any."""
+    """The picture of the book that the diagram reader read as the placement, or whose
+    turned_placement it is, if any."""
     for entry in readings or []:
-        if entry["result"].get("placement") == placement:
+        result = entry["result"]
+        if placement in (result.get("placement"), result.get("turned_placement")):
             return _where(entry)
     return None
 
@@ -778,16 +780,19 @@ def _log(path: Path) -> list[dict[str, Any]]:
 
 def _doubtful_starts(entries: list[dict[str, Any]], games: list[dict[str, Any]]) -> list[Finding]:
     """The diagrams read from the book with doubts or problems that one of games, one PGN
-    file's, starts from, each given with its game. A game that keeps the reading's placement as
-    it is has its problems as a representation limitation already, so only doubts are said."""
+    file's, starts from, each given with its game. A game that keeps the reading's placement or
+    turned_placement unchanged already has that placement's problems as a representation
+    limitation, so only doubts are said."""
     findings = []
     for entry in _readings(entries):
         result = entry["result"]
-        if not result["ok"] or not (game := _starting_from(result, games)):
+        if not result["ok"] or not (found := _match(result, games)):
             continue
+        # The doubts and problems are those of the orientation the game starts from.
+        game, orientation = found
         held = next(summary for summary in games if summary["game"] == game)
-        exact = result["placement"] in (held["start"], held["diagram"])
-        if said := _said({**result, "problems": []} if exact else result):
+        exact = orientation["placement"] in (held["start"], held["diagram"])
+        if said := _said({**orientation, "problems": []} if exact else orientation):
             findings.append(Finding("issue", f"{_where(entry)} was read with {said}", game))
     return findings
 
@@ -810,7 +815,7 @@ def _log_issues(
             )
             continue
         if said := _said(result):
-            if _starting_from(result, games) is None:
+            if _match(result, games) is None:
                 findings.append(
                     Finding(
                         "issue",
@@ -818,7 +823,9 @@ def _log_issues(
                         "from its reading",
                     )
                 )
-        elif result["placement"] not in positions:
+        elif not positions.intersection(
+            orientation["placement"] for orientation in _orientations(result)
+        ):
             findings.append(
                 Finding(
                     "issue",
@@ -884,7 +891,12 @@ def _readings(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 {
                     **entry,
                     "arguments": {"image_path": result["path"], "box": board["board"]},
-                    "result": {"ok": True, **{key: board[key] for key in kept}},
+                    "result": {
+                        "ok": True,
+                        **{key: board[key] for key in kept},
+                        # A log written before read_diagram gave turned_placement has none.
+                        "turned_placement": board.get("turned_placement"),
+                    },
                     "where": f"board {number} found on page {result['page']}",
                     "page": result["page"],
                     "on_page": board["box"],
@@ -938,14 +950,40 @@ def _picture(path: str) -> str:
     return path[path.index("books/") :] if "books/" in path else path
 
 
-def _starting_from(reading: dict[str, Any], games: list[dict[str, Any]]) -> int | None:
-    """The game whose position, or whose Diagram tag, comes from a diagram's reading, if any."""
-    fitting = [
-        game["game"]
-        for game in games
-        if reading["placement"] in (game["start"], game.get("diagram"))
+def _orientations(reading: dict[str, Any]) -> list[dict[str, Any]]:
+    """The reading, and where it gives a turned_placement, the reading turned round to it: its
+    doubts on the squares turned, and the problems of turned_placement."""
+    turned = reading.get("turned_placement")
+    if not turned:
+        return [reading]
+    doubts = [
+        {**doubt, "square": chess.square_name(63 - chess.parse_square(doubt["square"]))}
+        for doubt in reading["doubts"]
     ]
-    fitting += [game["game"] for game in games if _fits(game, reading)]
+    return [
+        reading,
+        {**reading, "placement": turned, "doubts": doubts, "problems": problems(turned)},
+    ]
+
+
+def _match(
+    reading: dict[str, Any], games: list[dict[str, Any]]
+) -> tuple[int, dict[str, Any]] | None:
+    """The game whose position, or whose Diagram tag, comes from a diagram's reading, if any, with
+    the orientation of the reading it comes from."""
+    orientations = _orientations(reading)
+    fitting = [
+        (game["game"], orientation)
+        for game in games
+        for orientation in orientations
+        if orientation["placement"] in (game["start"], game.get("diagram"))
+    ]
+    fitting += [
+        (game["game"], orientation)
+        for game in games
+        for orientation in orientations
+        if _fits(game, orientation)
+    ]
     return fitting[0] if fitting else None
 
 
@@ -1005,10 +1043,13 @@ def _images(
     """For each game whose position is marked uncertain or was read with doubts, the picture its
     position was read from, beside a drawing of the position, saved in report-images/."""
     readings = [
-        entry["result"]
-        | {"image_path": entry["arguments"]["image_path"], "found": "on_page" in entry}
+        orientation
         for entry in _readings(entries)
         if entry["result"]["ok"]
+        for orientation in _orientations(
+            entry["result"]
+            | {"image_path": entry["arguments"]["image_path"], "found": "on_page" in entry}
+        )
     ]
     shown = []
     target = folder / "report-images" / pgn.relative_to(folder).with_suffix("")
